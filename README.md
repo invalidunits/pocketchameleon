@@ -27,7 +27,6 @@ is not included.
 
 Provide the User Pool's region, ID, and app client ID at launch or through and environment file:
 
-
 ### At Launch
 ```sh
 flutter run \
@@ -44,6 +43,11 @@ COGNITO_USER_POOL_ID=us-east-1_example
 COGNITO_APP_CLIENT_ID=exampleclientid
 ```
 If you are grading this, I've provided a sample AWS environemnt file with the submittion in Canvas.
+
+Through that environment you may login through
+noah.hewitt@ontariotechu.net
+ABCabc123123!
+
 
 ## AI Acknowledgements
 
