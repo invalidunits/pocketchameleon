@@ -51,4 +51,4 @@ ABCabc123123!
 
 ## AI Acknowledgements
 
-I acknowledge the use of Copilot (https://copilot.microsoft.com/chats/4sXYbqomdFiKJ1cH6dR7b) to help reformat and style UI and UX. 
+I acknowledge the use of Copilot to help reformat and style UI and UX. 
