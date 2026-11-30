@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 
 import '../../constants.dart';
+import '../../models/matchmaking/game_server.dart';
 import '../../models/matchmaking/server_manager.dart';
+import '../../server.dart';
 import 'lobby_screen.dart';
 
 class CreateServerScreen extends StatefulWidget {
@@ -17,17 +19,30 @@ class _CreateServerScreenState extends State<CreateServerScreen> {
   final _formKey = GlobalKey<FormState>();
   final _nameController = TextEditingController();
 
-  bool isPublic = true;
+  bool _creating = false;
 
-  void create() {
-    if (!_formKey.currentState!.validate()) {
+  Future<void> create() async {
+    if (_creating || !_formKey.currentState!.validate()) {
       return;
     }
 
-    final server = widget.serverManager.createServer(
-      _nameController.text.trim(),
-      isPublic,
-    );
+    setState(() => _creating = true);
+
+    final GameServer server;
+    try {
+      server = await widget.serverManager.createServer(
+        name: _nameController.text.trim(),
+      );
+    } on ServerException catch (e) {
+      if (!mounted) return;
+      setState(() => _creating = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.message)),
+      );
+      return;
+    }
+
+    if (!mounted) return;
 
     Navigator.pushReplacement(
       context,
@@ -80,61 +95,29 @@ class _CreateServerScreenState extends State<CreateServerScreen> {
                 controller: _nameController,
                 maxLength: Constants.maxServerNameLength,
                 decoration: const InputDecoration(
-                  hintText: 'Enter server name',
+                  hintText: 'Optional',
+                  helperText:
+                      'Only shown on your device — the server assigns a match code.',
                   prefixIcon: Icon(Icons.edit),
                   border: OutlineInputBorder(),
                 ),
-                validator: (value) {
-                  if (value == null || value.trim().isEmpty) {
-                    return 'Please enter a server name';
-                  }
-                  return null;
-                },
-              ),
-              const SizedBox(height: 25),
-              const Text(
-                'Server Visibility',
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-              ),
-              const SizedBox(height: 10),
-              RadioListTile<bool>(
-                title: const Text('Public'),
-                subtitle: const Text('Anyone can find and join this server.'),
-                value: true,
-                groupValue: isPublic,
-                onChanged: (value) {
-                  if (value == null) return;
-
-                  setState(() {
-                    isPublic = value;
-                  });
-                },
-              ),
-              RadioListTile<bool>(
-                title: const Text('Private'),
-                subtitle: const Text(
-                  'Only people with the server code can join.',
-                ),
-                value: false,
-                groupValue: isPublic,
-                onChanged: (value) {
-                  if (value == null) return;
-
-                  setState(() {
-                    isPublic = value;
-                  });
-                },
               ),
               const SizedBox(height: 30),
               SizedBox(
                 width: double.infinity,
                 height: 55,
                 child: ElevatedButton(
-                  onPressed: create,
-                  child: const Text(
-                    'CREATE SERVER',
-                    style: TextStyle(fontWeight: FontWeight.bold),
-                  ),
+                  onPressed: _creating ? null : create,
+                  child: _creating
+                      ? const SizedBox(
+                          width: 22,
+                          height: 22,
+                          child: CircularProgressIndicator(strokeWidth: 2.5),
+                        )
+                      : const Text(
+                          'CREATE SERVER',
+                          style: TextStyle(fontWeight: FontWeight.bold),
+                        ),
                 ),
               ),
             ],

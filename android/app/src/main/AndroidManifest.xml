@@ -2,13 +2,17 @@
 
     <!-- Augen required features and permissions -->
     <uses-permission android:name="android.permission.CAMERA" />
+
+    <!-- Match server (HTTP + websocket) -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <uses-feature android:name="android.hardware.camera.ar" android:required="true" />
     <uses-feature android:glEsVersion="0x00030000" android:required="true" />
 
     <application
         android:label="pocketchameleon"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:usesCleartextTraffic="true">
         
         <activity
             android:name=".MainActivity"

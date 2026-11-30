@@ -1,26 +1,40 @@
+import 'dart:async';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart';
+
 import '../../constants.dart';
+import '../../server.dart';
 import 'game_server.dart';
 import 'player.dart';
 
-class ServerManager {
+/// Owns the connection to the match server and the match we're currently in.
+class ServerManager extends ChangeNotifier {
   final Random _random = Random.secure();
-  final List<GameServer> _servers = [];
+  final MatchServerClient client;
 
   late final Player currentPlayer;
-  GameServer? _activeServer;
 
-  ServerManager() {
+  GameServer? _activeServer;
+  MatchConnection? _connection;
+  StreamSubscription<Map<String, dynamic>>? _messageSub;
+  final _messages = StreamController<Map<String, dynamic>>.broadcast();
+
+  ServerManager({MatchServerClient? client})
+    : client = client ?? MatchServerClient() {
     currentPlayer = Player(id: _generatePlayerId(), name: generateRandomName());
   }
 
-  List<GameServer> get servers => List.unmodifiable(_servers);
-
-  List<GameServer> get publicServers =>
-      List.unmodifiable(_servers.where((server) => server.isPublic));
-
   GameServer? get activeServer => _activeServer;
+
+  bool get isConnected => _connection != null && !_connection!.isClosed;
+
+  /// Messages from the server for the active match (game events etc.).
+  Stream<Map<String, dynamic>> get messages => _messages.stream;
+
+  // ---------------------------------------------------------------------------
+  // Player identity (local only — the server has no concept of names yet)
+  // ---------------------------------------------------------------------------
 
   String generateRandomName() {
     final adjective = Constants
@@ -56,98 +70,165 @@ class ServerManager {
     }
 
     currentPlayer.name = trimmedName;
-
-    for (final server in _servers) {
-      server.updatePlayerName(currentPlayer.id, trimmedName);
-    }
-
+    _sendName();
+    notifyListeners();
     return true;
   }
 
-  String generateCode() {
-    String code;
+  // ---------------------------------------------------------------------------
+  // Server calls
+  // ---------------------------------------------------------------------------
 
-    do {
-      code = List.generate(
-        Constants.serverCodeLength,
-        (_) =>
-            Constants.codeCharacters[_random.nextInt(
-              Constants.codeCharacters.length,
-            )],
-      ).join();
-    } while (_servers.any((server) => server.code == code));
-
-    return code;
+  /// All matches currently on the server.
+  Future<List<GameServer>> fetchServers() async {
+    final statuses = await client.listMatches();
+    statuses.sort(
+      (a, b) => (b.createdAt ?? DateTime(0)).compareTo(a.createdAt ?? DateTime(0)),
+    );
+    return statuses.map(GameServer.fromStatus).toList();
   }
 
-  GameServer createServer(String name, bool isPublic) {
+  /// Looks up a match by its id/code. Returns null if it doesn't exist.
+  Future<GameServer?> findServer(String code) async {
+    final id = code.trim();
+    if (id.isEmpty) return null;
+    final status = await client.getMatchStatus(id);
+    return status == null ? null : GameServer.fromStatus(status);
+  }
+
+  /// Creates a new match on the server and joins it as a player.
+  Future<GameServer> createServer({String? name}) async {
+    _ensureNotInMatch();
+    final id = await client.createMatch();
+    final server = GameServer(id: id, name: name, createdByMe: true);
+    return _join(server, spectate: false);
+  }
+
+  /// Joins an existing match as a player (or as a spectator).
+  Future<GameServer> joinServer(GameServer server, {bool spectate = false}) {
+    _ensureNotInMatch();
+    return _join(server, spectate: spectate);
+  }
+
+  /// Waits in the server's matchmaking queue, then joins the match it assigns.
+  /// Complete [cancel] to leave the queue; returns null if cancelled.
+  Future<GameServer?> quickMatch({Future<void>? cancel}) async {
+    _ensureNotInMatch();
+    final id = await client.waitForMatch(cancel: cancel);
+    if (id == null) return null;
+    return _join(GameServer(id: id), spectate: false);
+  }
+
+  /// Refreshes the status of the active match.
+  Future<MatchStatus?> refreshActiveStatus() async {
+    final server = _activeServer;
+    if (server == null) return null;
+    final status = await client.getMatchStatus(server.id);
+    if (status != null && identical(server, _activeServer)) {
+      server.status = status;
+      notifyListeners();
+    }
+    return status;
+  }
+
+  /// Sends a JSON message to the server for the active match.
+  void send(Map<String, dynamic> message) {
+    final connection = _connection;
+    if (connection == null || connection.isClosed) {
+      throw const ServerException('Not connected to a match.');
+    }
+    connection.send(message);
+  }
+
+  Future<void> leaveServer() async {
+    final connection = _connection;
+    _clearActive();
+    notifyListeners();
+    await connection?.close();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Internals
+  // ---------------------------------------------------------------------------
+
+  void _ensureNotInMatch() {
     if (_activeServer != null) {
-      throw StateError('You are already in a server.');
+      throw const ServerException('You are already in a match.');
+    }
+  }
+
+  Future<GameServer> _join(GameServer server, {required bool spectate}) async {
+    final connection = await client.connect(server.id, spectate: spectate);
+    final joined = await connection.joined;
+
+    if (!spectate && joined.playerIndex == null) {
+      await connection.close();
+      throw const ServerException('This match is full.');
     }
 
-    final server = GameServer(
-      name: name.trim(),
-      code: generateCode(),
-      isPublic: isPublic,
-      host: currentPlayer,
-    );
-
-    _servers.add(server);
+    server.playerIndex = joined.playerIndex;
     _activeServer = server;
+    _connection = connection;
 
+    _messageSub = connection.messages.listen(
+      (message) {
+        if (message['type'] == 'lobby') _applyLobby(server, message);
+        _messages.add(message);
+      },
+      onError: (Object e) => _messages.addError(e),
+    );
+    connection.done.then((_) {
+      // Server closed the socket (or we did). Drop the match if it's still ours.
+      if (identical(_connection, connection)) {
+        _clearActive();
+        notifyListeners();
+      }
+    });
+
+    _sendName();
+    notifyListeners();
+
+    // Best effort: pull the initial status so the lobby has player counts.
+    try {
+      await refreshActiveStatus();
+    } on ServerException {
+      // Lobby will retry.
+    }
     return server;
   }
 
-  GameServer? findServer(String code) {
-    final normalizedCode = code.trim().toUpperCase();
-
-    for (final server in _servers) {
-      if (server.code == normalizedCode) {
-        return server;
-      }
-    }
-
-    return null;
+  /// Tells the server our display name (players only; spectators are anonymous).
+  void _sendName() {
+    final server = _activeServer;
+    final connection = _connection;
+    if (server == null || server.isSpectating) return;
+    if (connection == null || connection.isClosed) return;
+    connection.send({'type': 'setName', 'name': currentPlayer.name});
   }
 
-  bool joinServer(GameServer server) {
-    if (_activeServer != null) {
-      return false;
+  void _applyLobby(GameServer server, Map<String, dynamic> message) {
+    if (!identical(server, _activeServer)) return;
+    try {
+      server.status = MatchStatus.fromLobby(message, previous: server.status);
+    } catch (_) {
+      return; // Malformed message; polling will catch up.
     }
-
-    if (!_servers.contains(server)) {
-      return false;
-    }
-
-    if (server.players.length >= Constants.maxPlayers) {
-      return false;
-    }
-
-    if (server.hasPlayer(currentPlayer.id)) {
-      return false;
-    }
-
-    server.addPlayer(currentPlayer);
-    _activeServer = server;
-
-    return true;
+    notifyListeners();
   }
 
-  void leaveServer(GameServer server) {
-    if (_activeServer != server) {
-      return;
-    }
-
-    server.removePlayer(currentPlayer.id);
+  void _clearActive() {
+    _messageSub?.cancel();
+    _messageSub = null;
+    _connection = null;
     _activeServer = null;
+  }
 
-    if (server.players.isEmpty) {
-      _servers.remove(server);
-      return;
-    }
-
-    if (server.hostPlayerId == currentPlayer.id) {
-      server.hostPlayerId = server.players.first.id;
-    }
+  @override
+  void dispose() {
+    _connection?.close();
+    _clearActive();
+    _messages.close();
+    client.dispose();
+    super.dispose();
   }
 }

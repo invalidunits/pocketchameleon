@@ -40,6 +40,8 @@ dependencies:
   amplify_flutter: ^2.16.0
   amplify_auth_cognito: ^2.16.0
   flutter_dotenv: ^6.0.1
+  http: ^1.2.2
+  web_socket_channel: ^3.0.1
 
 dev_dependencies:
   flutter_test:

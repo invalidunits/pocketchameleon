@@ -1,11 +1,13 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../../constants.dart';
 import '../../models/matchmaking/game_server.dart';
 import '../../models/matchmaking/server_manager.dart';
+import '../../server.dart';
 
-class LobbyScreen extends StatelessWidget {
+class LobbyScreen extends StatefulWidget {
   final GameServer server;
   final ServerManager serverManager;
 
@@ -15,21 +17,129 @@ class LobbyScreen extends StatelessWidget {
     required this.serverManager,
   });
 
-  void leaveLobby(BuildContext context) {
-    serverManager.leaveServer(server);
+  @override
+  State<LobbyScreen> createState() => _LobbyScreenState();
+}
 
-    ScaffoldMessenger.of(context)
-        .showSnackBar(const SnackBar(content: Text('You left the server.')));
+class _LobbyScreenState extends State<LobbyScreen> {
+  // Lobby updates are pushed over the websocket; polling is just a fallback.
+  static const _pollInterval = Duration(seconds: 5);
 
-    Navigator.popUntil(context, (route) => route.isFirst);
+  Timer? _pollTimer;
+  bool _leaving = false;
+
+  GameServer get server => widget.server;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.serverManager.addListener(_onManagerChanged);
+    _pollTimer = Timer.periodic(_pollInterval, (_) => _poll());
+  }
+
+  Future<void> _poll() async {
+    try {
+      await widget.serverManager.refreshActiveStatus();
+    } on ServerException {
+      // Transient; try again next tick.
+    }
+  }
+
+  void _onManagerChanged() {
+    if (!mounted || _leaving) return;
+
+    if (!identical(widget.serverManager.activeServer, server)) {
+      // Socket closed by the server.
+      _leaving = true;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Disconnected from the match.')),
+      );
+      Navigator.popUntil(context, (route) => route.isFirst);
+      return;
+    }
+
+    setState(() {});
+  }
+
+  Future<void> leaveLobby() async {
+    if (_leaving) return;
+    _leaving = true;
+
+    final messenger = ScaffoldMessenger.of(context);
+    final navigator = Navigator.of(context);
+
+    await widget.serverManager.leaveServer();
+
+    messenger.showSnackBar(
+      const SnackBar(content: Text('You left the match.')),
+    );
+    navigator.popUntil((route) => route.isFirst);
+  }
+
+  @override
+  void dispose() {
+    _pollTimer?.cancel();
+    widget.serverManager.removeListener(_onManagerChanged);
+    super.dispose();
+  }
+
+  List<Widget> _buildPlayerTiles() {
+    final me = widget.serverManager.currentPlayer;
+    final players = server.status?.players ?? const <MatchPlayer>[];
+    final tiles = <Widget>[];
+
+    for (var slot = 0; slot < server.maxPlayers; slot++) {
+      final isMe = slot == server.playerIndex;
+      MatchPlayer? player;
+      for (final p in players) {
+        if (p.index == slot) player = p;
+      }
+
+      if (player == null && !isMe) {
+        tiles.add(
+          const ListTile(
+            leading: CircleAvatar(child: Icon(Icons.hourglass_empty)),
+            title: Text(
+              'Waiting for player…',
+              style: TextStyle(color: Colors.grey),
+            ),
+          ),
+        );
+        continue;
+      }
+
+      tiles.add(
+        ListTile(
+          leading: CircleAvatar(
+            child: Icon(isMe ? Icons.person : Icons.person_outline),
+          ),
+          title: Text(isMe ? '${me.name} (you)' : player!.name),
+          trailing: Text(
+            'P${slot + 1}',
+            style: const TextStyle(
+              fontWeight: FontWeight.bold,
+              color: Color(0xFF276B50),
+            ),
+          ),
+        ),
+      );
+    }
+
+    final spectators = server.status?.spectators ?? 0;
+    if (spectators > 0) {
+      tiles.add(
+        ListTile(
+          leading: const Icon(Icons.visibility),
+          title: Text('$spectators watching'),
+        ),
+      );
+    }
+
+    return tiles;
   }
 
   @override
   Widget build(BuildContext context) {
-    final currentPlayer = serverManager.currentPlayer;
-    final isHost = server.isHost(currentPlayer.id);
-    final players = server.players;
-
     return PopScope(
       canPop: false,
       child: Scaffold(
@@ -61,10 +171,14 @@ class LobbyScreen extends StatelessWidget {
                         fontWeight: FontWeight.bold,
                       ),
                     ),
-                    Text(server.isPublic ? 'Public Server' : 'Private Server'),
+                    Text(server.stateLabel),
                     const SizedBox(height: 8),
                     Text(
-                      isHost ? 'You are the Host' : 'You are a Player',
+                      server.isSpectating
+                          ? 'You are spectating'
+                          : server.createdByMe
+                          ? 'You created this match'
+                          : 'You are a Player',
                       style: const TextStyle(
                         fontWeight: FontWeight.bold,
                         color: Color(0xFF276B50),
@@ -77,17 +191,17 @@ class LobbyScreen extends StatelessWidget {
               Card(
                 child: ListTile(
                   leading: const Icon(Icons.key),
-                  title: const Text('Server Code'),
-                  subtitle: Text(
+                  title: const Text('Match Code'),
+                  subtitle: SelectableText(
                     server.code,
                     style: const TextStyle(
-                      fontSize: 22,
+                      fontSize: 14,
                       fontWeight: FontWeight.bold,
-                      letterSpacing: 3,
+                      letterSpacing: 1,
                     ),
                   ),
                   trailing: IconButton(
-                    tooltip: 'Copy server code',
+                    tooltip: 'Copy match code',
                     icon: const Icon(Icons.copy),
                     onPressed: () async {
                       await Clipboard.setData(ClipboardData(text: server.code));
@@ -96,7 +210,7 @@ class LobbyScreen extends StatelessWidget {
 
                       ScaffoldMessenger.of(context).showSnackBar(
                         const SnackBar(
-                          content: Text('Server code copied to clipboard!'),
+                          content: Text('Match code copied to clipboard!'),
                         ),
                       );
                     },
@@ -115,37 +229,14 @@ class LobbyScreen extends StatelessWidget {
                       ),
                     ),
                   ),
-                  Text('${players.length}/${Constants.maxPlayers}'),
+                  Text(
+                    '${server.isSpectating ? server.connectedPlayers : (server.connectedPlayers < 1 ? 1 : server.connectedPlayers)}'
+                    '/${server.maxPlayers}',
+                  ),
                 ],
               ),
               const SizedBox(height: 10),
-              Expanded(
-                child: players.isEmpty
-                    ? const Center(child: Text('No players in this server.'))
-                    : ListView.builder(
-                        itemCount: players.length,
-                        itemBuilder: (context, index) {
-                          final player = players[index];
-                          final playerIsHost = server.isHost(player.id);
-
-                          return ListTile(
-                            leading: const CircleAvatar(
-                              child: Icon(Icons.person),
-                            ),
-                            title: Text(player.name),
-                            trailing: playerIsHost
-                                ? const Text(
-                                    'HOST',
-                                    style: TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      color: Color(0xFF276B50),
-                                    ),
-                                  )
-                                : null,
-                          );
-                        },
-                      ),
-              ),
+              Expanded(child: ListView(children: _buildPlayerTiles())),
               SizedBox(
                 width: double.infinity,
                 height: 55,
@@ -154,7 +245,7 @@ class LobbyScreen extends StatelessWidget {
                     backgroundColor: Colors.red,
                     foregroundColor: Colors.white,
                   ),
-                  onPressed: () => leaveLobby(context),
+                  onPressed: _leaving ? null : leaveLobby,
                   child: const Text('LEAVE SERVER'),
                 ),
               ),

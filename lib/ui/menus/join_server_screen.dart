@@ -1,8 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
-import '../../constants.dart';
 import '../../models/matchmaking/game_server.dart';
 import '../../models/matchmaking/server_manager.dart';
+import '../../server.dart';
 import 'lobby_screen.dart';
 
 class JoinServerScreen extends StatefulWidget {
@@ -17,18 +19,50 @@ class JoinServerScreen extends StatefulWidget {
 class _JoinServerScreenState extends State<JoinServerScreen> {
   final _codeController = TextEditingController();
 
-  List<GameServer> get publicServers => widget.serverManager.publicServers;
+  List<GameServer> _servers = [];
+  bool _loading = true;
+  String? _loadError;
 
-  void openLobby(GameServer server) {
-    final success = widget.serverManager.joinServer(server);
+  bool _joining = false;
+  Completer<void>? _quickMatchCancel;
 
-    if (!success) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('This server is full or unavailable.')),
-      );
-      return;
+  bool get _busy => _joining || _quickMatchCancel != null;
+
+  @override
+  void initState() {
+    super.initState();
+    _refresh();
+  }
+
+  Future<void> _refresh() async {
+    setState(() {
+      _loading = true;
+      _loadError = null;
+    });
+
+    try {
+      final servers = await widget.serverManager.fetchServers();
+      if (!mounted) return;
+      setState(() {
+        _servers = servers;
+        _loading = false;
+      });
+    } on ServerException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loadError = e.message;
+        _loading = false;
+      });
     }
+  }
 
+  void _showMessage(String message) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message)),
+    );
+  }
+
+  void _goToLobby(GameServer server) {
     Navigator.pushReplacement(
       context,
       MaterialPageRoute(
@@ -38,36 +72,151 @@ class _JoinServerScreenState extends State<JoinServerScreen> {
     );
   }
 
-  void joinWithCode() {
-    final code = _codeController.text.trim().toUpperCase();
+  Future<void> openLobby(GameServer server, {bool spectate = false}) async {
+    if (_busy) return;
+    setState(() => _joining = true);
+
+    try {
+      final joined = await widget.serverManager.joinServer(
+        server,
+        spectate: spectate,
+      );
+      if (!mounted) return;
+      _goToLobby(joined);
+    } on ServerException catch (e) {
+      if (!mounted) return;
+      setState(() => _joining = false);
+      _showMessage(e.message);
+      _refresh();
+    }
+  }
+
+  Future<void> joinWithCode() async {
+    final code = _codeController.text.trim();
 
     if (code.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please enter a server code.')),
-      );
+      _showMessage('Please enter a match code.');
       return;
     }
 
-    final server = widget.serverManager.findServer(code);
+    setState(() => _joining = true);
+    GameServer? server;
+    try {
+      server = await widget.serverManager.findServer(code);
+    } on ServerException catch (e) {
+      if (!mounted) return;
+      setState(() => _joining = false);
+      _showMessage(e.message);
+      return;
+    }
+    if (!mounted) return;
+    setState(() => _joining = false);
 
     if (server == null) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('Server not found.')));
+      _showMessage('Match not found.');
       return;
     }
 
-    openLobby(server);
+    openLobby(server, spectate: !server.canJoinAsPlayer);
+  }
+
+  Future<void> quickMatch() async {
+    if (_busy) return;
+    final cancel = Completer<void>();
+    setState(() => _quickMatchCancel = cancel);
+
+    try {
+      final server = await widget.serverManager.quickMatch(
+        cancel: cancel.future,
+      );
+      if (!mounted) return;
+      setState(() => _quickMatchCancel = null);
+      if (server != null) _goToLobby(server);
+    } on ServerException catch (e) {
+      if (!mounted) return;
+      setState(() => _quickMatchCancel = null);
+      _showMessage(e.message);
+    }
+  }
+
+  void cancelQuickMatch() {
+    final cancel = _quickMatchCancel;
+    if (cancel != null && !cancel.isCompleted) cancel.complete();
   }
 
   @override
   void dispose() {
+    cancelQuickMatch();
     _codeController.dispose();
     super.dispose();
   }
 
+  Widget _buildServerList() {
+    if (_loading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+
+    if (_loadError != null) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.cloud_off, size: 55, color: Colors.grey),
+            const SizedBox(height: 10),
+            Text(_loadError!, textAlign: TextAlign.center),
+            const SizedBox(height: 10),
+            TextButton(onPressed: _refresh, child: const Text('RETRY')),
+          ],
+        ),
+      );
+    }
+
+    if (_servers.isEmpty) {
+      return RefreshIndicator(
+        onRefresh: _refresh,
+        child: ListView(
+          children: const [
+            SizedBox(height: 80),
+            Icon(Icons.search_off, size: 55, color: Colors.grey),
+            SizedBox(height: 10),
+            Center(child: Text('No matches available.')),
+          ],
+        ),
+      );
+    }
+
+    return RefreshIndicator(
+      onRefresh: _refresh,
+      child: ListView.builder(
+        itemCount: _servers.length,
+        itemBuilder: (context, index) {
+          final server = _servers[index];
+          final canJoin = server.canJoinAsPlayer;
+
+          return Card(
+            child: ListTile(
+              leading: const CircleAvatar(child: Icon(Icons.groups)),
+              title: Text(server.name),
+              subtitle: Text(
+                '${server.connectedPlayers}/${server.maxPlayers} players'
+                ' · ${server.stateLabel}',
+              ),
+              trailing: ElevatedButton(
+                onPressed: _busy
+                    ? null
+                    : () => openLobby(server, spectate: !canJoin),
+                child: Text(canJoin ? 'JOIN' : 'WATCH'),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final servers = publicServers;
+    final searching = _quickMatchCancel != null;
 
     return Scaffold(
       appBar: AppBar(
@@ -81,6 +230,27 @@ class _JoinServerScreenState extends State<JoinServerScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            SizedBox(
+              width: double.infinity,
+              height: 50,
+              child: ElevatedButton.icon(
+                onPressed: searching
+                    ? cancelQuickMatch
+                    : (_busy ? null : quickMatch),
+                icon: searching
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.bolt),
+                label: Text(
+                  searching ? 'SEARCHING… TAP TO CANCEL' : 'QUICK MATCH',
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
+              ),
+            ),
+            const SizedBox(height: 25),
             const Text(
               'Join with a Code',
               style: TextStyle(fontSize: 21, fontWeight: FontWeight.bold),
@@ -91,18 +261,17 @@ class _JoinServerScreenState extends State<JoinServerScreen> {
                 Expanded(
                   child: TextField(
                     controller: _codeController,
-                    textCapitalization: TextCapitalization.characters,
-                    maxLength: Constants.serverCodeLength,
+                    autocorrect: false,
                     decoration: const InputDecoration(
-                      hintText: 'Enter server code',
-                      counterText: '',
+                      hintText: 'Paste match code',
                       border: OutlineInputBorder(),
                     ),
+                    onSubmitted: (_) => joinWithCode(),
                   ),
                 ),
                 const SizedBox(width: 10),
                 ElevatedButton(
-                  onPressed: joinWithCode,
+                  onPressed: _busy ? null : joinWithCode,
                   child: const Text('JOIN'),
                 ),
               ],
@@ -112,56 +281,19 @@ class _JoinServerScreenState extends State<JoinServerScreen> {
               children: [
                 const Expanded(
                   child: Text(
-                    'Public Servers',
+                    'Open Matches',
                     style: TextStyle(fontSize: 21, fontWeight: FontWeight.bold),
                   ),
                 ),
                 IconButton(
                   tooltip: 'Refresh',
-                  onPressed: () {
-                    setState(() {});
-                  },
+                  onPressed: _loading ? null : _refresh,
                   icon: const Icon(Icons.refresh),
                 ),
               ],
             ),
             const SizedBox(height: 10),
-            Expanded(
-              child: servers.isEmpty
-                  ? const Center(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.search_off, size: 55, color: Colors.grey),
-                          SizedBox(height: 10),
-                          Text('No public servers available.'),
-                        ],
-                      ),
-                    )
-                  : ListView.builder(
-                      itemCount: servers.length,
-                      itemBuilder: (context, index) {
-                        final server = servers[index];
-
-                        return Card(
-                          child: ListTile(
-                            leading: const CircleAvatar(
-                              child: Icon(Icons.groups),
-                            ),
-                            title: Text(server.name),
-                            subtitle: Text(
-                              '${server.players.length}/'
-                              '${Constants.maxPlayers} players',
-                            ),
-                            trailing: ElevatedButton(
-                              onPressed: () => openLobby(server),
-                              child: const Text('JOIN'),
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-            ),
+            Expanded(child: _buildServerList()),
           ],
         ),
       ),

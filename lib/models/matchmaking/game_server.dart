@@ -1,48 +1,63 @@
-import 'player.dart';
+import '../../constants.dart';
+import '../../server.dart';
 
+/// Client-side view of a match hosted on the PocketChameleon server.
 class GameServer {
-  final String name;
-  final String code;
-  final bool isPublic;
+  /// Match GUID assigned by the server. Doubles as the join code.
+  final String id;
 
-  String hostPlayerId;
+  /// Display name. The server doesn't store names, so this is local only.
+  String name;
 
-  final List<Player> _players = [];
+  /// Latest status from `GET /match/{id}/status`.
+  MatchStatus? status;
+
+  /// Our player slot once connected (null when spectating or not joined).
+  int? playerIndex;
+
+  /// True if we created this match from this device.
+  final bool createdByMe;
 
   GameServer({
-    required this.name,
-    required this.code,
-    required this.isPublic,
-    required Player host,
-  }) : hostPlayerId = host.id {
-    _players.add(host);
+    required this.id,
+    String? name,
+    this.status,
+    this.playerIndex,
+    this.createdByMe = false,
+  }) : name = name == null || name.trim().isEmpty ? defaultName(id) : name.trim();
+
+  factory GameServer.fromStatus(MatchStatus status) =>
+      GameServer(id: status.id, status: status);
+
+  static String defaultName(String id) =>
+      'Match ${id.split('-').first.toUpperCase()}';
+
+  /// Code other players enter to join (the full match id).
+  String get code => id;
+
+  int get connectedPlayers => status?.connectedPlayers ?? 0;
+
+  int get maxPlayers {
+    final max = status?.maxPlayers ?? 0;
+    return max > 0 ? max : Constants.maxPlayers;
   }
 
-  List<Player> get players => List.unmodifiable(_players);
+  bool get canJoinAsPlayer => status?.canJoinAsPlayer ?? false;
 
-  bool isHost(String playerId) {
-    return hostPlayerId == playerId;
-  }
+  MatchState get state => status?.state ?? MatchState.unknown;
 
-  void addPlayer(Player player) {
-    if (!_players.any((p) => p.id == player.id)) {
-      _players.add(player);
+  bool get isSpectating => playerIndex == null;
+
+  String get stateLabel {
+    switch (state) {
+      case MatchState.waitingForPlayers:
+        return 'Waiting for players';
+      case MatchState.ready:
+        return 'Ready';
+      case MatchState.runningGame:
+        return 'In game';
+      case MatchState.unknown:
+        return 'Unknown';
     }
-  }
-
-  void removePlayer(String playerId) {
-    _players.removeWhere((p) => p.id == playerId);
-  }
-
-  void updatePlayerName(String playerId, String newName) {
-    for (final player in _players) {
-      if (player.id == playerId) {
-        player.name = newName;
-      }
-    }
-  }
-
-  bool hasPlayer(String playerId) {
-    return _players.any((p) => p.id == playerId);
   }
 }
