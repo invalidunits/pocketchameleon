@@ -9,10 +9,7 @@ class CognitoAuthService {
   final _userPoolId = dotenv.env['COGNITO_USER_POOL_ID'] ?? String.fromEnvironment('COGNITO_USER_POOL_ID');
   final _appClientId = dotenv.env['COGNITO_APP_CLIENT_ID'] ?? String.fromEnvironment('COGNITO_APP_CLIENT_ID');
 
-  CognitoAuthService()
-  {
-
-  }
+  CognitoAuthService();
 
   bool get hasConfiguration =>
       _region.isNotEmpty && _userPoolId.isNotEmpty && _appClientId.isNotEmpty;
