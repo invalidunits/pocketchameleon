@@ -27,6 +27,7 @@ class _MyAppState extends State<MyApp> {
 
   bool musicEnabled = true;
   bool sfxEnabled = true;
+  bool darkModeEnabled = false;
 
   @override
   void initState() {
@@ -37,18 +38,15 @@ class _MyAppState extends State<MyApp> {
 
   Future<void> _restoreSession() async {
     if (!widget.authService.isConfigured) {
-      setState(() {
-        _isSignedIn = false;
-      });
+      setState(() => _isSignedIn = false);
       return;
     }
 
     try {
       final isSignedIn = await widget.authService.isSignedIn();
+
       if (mounted) {
-        setState(() {
-          _isSignedIn = isSignedIn;
-        });
+        setState(() => _isSignedIn = isSignedIn);
       }
     } on Exception catch (error) {
       if (mounted) {
@@ -63,59 +61,138 @@ class _MyAppState extends State<MyApp> {
   Future<void> _signOut() async {
     try {
       await widget.authService.signOut();
-      if (mounted) {
-        setState(() {
-          _isSignedIn = false;
-        });
-      }
-    } on Exception catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not sign out: $error')),
-        );
-      }
+
+      if (!mounted) return;
+
+      // Reset the entire app to the signed-out state.
+      setState(() {
+        _isSignedIn = false;
+        _authError = null;
+      });
+
+    } catch (error) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Could not sign out: $error'),
+        ),
+      );
     }
   }
 
-  void updateSettings(bool music, bool sfx, String playerName) {
+  void updateSettings(
+    bool music,
+    bool sfx,
+    bool dark,
+    String playerName,
+  ) {
     setState(() {
       musicEnabled = music;
       sfxEnabled = sfx;
+      darkModeEnabled = dark;
 
       serverManager.updatePlayerName(playerName);
     });
   }
 
+  ThemeData _buildTheme(bool dark) {
+    const green = Color(0xFF276B50);
+
+    final colorScheme = ColorScheme.fromSeed(
+      seedColor: green,
+      brightness: dark ? Brightness.dark : Brightness.light,
+    );
+
+    return ThemeData(
+      useMaterial3: true,
+      brightness: dark ? Brightness.dark : Brightness.light,
+      colorScheme: colorScheme,
+      scaffoldBackgroundColor:
+          dark ? const Color(0xFF121212) : const Color(0xFFF3F5EF),
+      appBarTheme: const AppBarTheme(
+        backgroundColor: green,
+        foregroundColor: Colors.white,
+        iconTheme: IconThemeData(color: Colors.white),
+      ),
+      cardTheme: CardThemeData(
+        color: dark ? const Color(0xFF242424) : Colors.white,
+      ),
+      dialogTheme: DialogThemeData(
+        backgroundColor: dark ? const Color(0xFF242424) : Colors.white,
+      ),
+      inputDecorationTheme: InputDecorationTheme(
+        filled: true,
+        fillColor: dark ? const Color(0xFF242424) : Colors.white,
+      ),
+      switchTheme: SwitchThemeData(
+        thumbColor: WidgetStateProperty.resolveWith<Color?>(
+          (states) {
+            if (states.contains(WidgetState.selected)) {
+              return green;
+            }
+
+            return dark ? Colors.grey.shade400 : Colors.grey.shade600;
+          },
+        ),
+        trackColor: WidgetStateProperty.resolveWith<Color?>(
+          (states) {
+            if (states.contains(WidgetState.selected)) {
+              return dark
+                  ? green.withValues(alpha: 0.55)
+                  : green.withValues(alpha: 0.30);
+            }
+
+            return dark
+                ? Colors.white24
+                : Colors.black12;
+          },
+        ),
+        trackOutlineColor: WidgetStateProperty.resolveWith<Color?>(
+          (states) {
+            if (states.contains(WidgetState.selected)) {
+              return green;
+            }
+
+            return dark ? Colors.white38 : Colors.black26;
+          },
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
+      key: ValueKey(_isSignedIn),
       debugShowCheckedModeBanner: false,
       title: 'AR Chameleon',
-      theme: ThemeData(
-        useMaterial3: true,
-        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF276B50)),
-        scaffoldBackgroundColor: const Color(0xFFF3F5EF),
-      ),
+      theme: _buildTheme(false),
+      darkTheme: _buildTheme(true),
+      themeMode: darkModeEnabled ? ThemeMode.dark : ThemeMode.light,
       home: _isSignedIn == null
-          ? const Scaffold(body: Center(child: CircularProgressIndicator()))
-          : _isSignedIn!
-          ? MainMenu(
-              serverManager: serverManager,
-              musicEnabled: musicEnabled,
-              sfxEnabled: sfxEnabled,
-              onSettingsChanged: updateSettings,
-              onSignOut: () => _signOut(),
+          ? const Scaffold(
+              body: Center(child: CircularProgressIndicator()),
             )
-          : SignInScreen(
-              authService: widget.authService,
-              configurationError: _authError,
-              onSignedIn: () {
-                setState(() {
-                  _isSignedIn = true;
-                  _authError = null;
-                });
-              },
-            ),
+          : _isSignedIn!
+              ? MainMenu(
+                  serverManager: serverManager,
+                  musicEnabled: musicEnabled,
+                  sfxEnabled: sfxEnabled,
+                  darkModeEnabled: darkModeEnabled,
+                  onSettingsChanged: updateSettings,
+                  onSignOut: _signOut,
+                )
+              : SignInScreen(
+                  authService: widget.authService,
+                  configurationError: _authError,
+                  onSignedIn: () {
+                    setState(() {
+                      _isSignedIn = true;
+                      _authError = null;
+                    });
+                  },
+                ),
     );
   }
 }

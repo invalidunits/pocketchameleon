@@ -5,12 +5,28 @@ import 'package:flutter/material.dart';
 import '../../models/matchmaking/game_server.dart';
 import '../../models/matchmaking/server_manager.dart';
 import '../../server.dart';
+import '../components/app_drawer.dart';
 import 'lobby_screen.dart';
 
 class JoinServerScreen extends StatefulWidget {
   final ServerManager serverManager;
+  final bool musicEnabled;
+  final bool sfxEnabled;
+  final bool darkModeEnabled;
+  final String playerName;
+  final Function(bool, bool, bool, String) onSettingsChanged;
+  final VoidCallback onSignOut;
 
-  const JoinServerScreen({super.key, required this.serverManager});
+  const JoinServerScreen({
+    super.key,
+    required this.serverManager,
+    required this.musicEnabled,
+    required this.sfxEnabled,
+    required this.darkModeEnabled,
+    required this.playerName,
+    required this.onSettingsChanged,
+    required this.onSignOut,
+  });
 
   @override
   State<JoinServerScreen> createState() => _JoinServerScreenState();
@@ -35,20 +51,25 @@ class _JoinServerScreenState extends State<JoinServerScreen> {
   }
 
   Future<void> _refresh() async {
-    setState(() {
-      _loading = true;
-      _loadError = null;
-    });
+    if (mounted) {
+      setState(() {
+        _loading = true;
+        _loadError = null;
+      });
+    }
 
     try {
       final servers = await widget.serverManager.fetchServers();
+
       if (!mounted) return;
+
       setState(() {
         _servers = servers;
         _loading = false;
       });
     } on ServerException catch (e) {
       if (!mounted) return;
+
       setState(() {
         _loadError = e.message;
         _loading = false;
@@ -66,14 +87,26 @@ class _JoinServerScreenState extends State<JoinServerScreen> {
     Navigator.pushReplacement(
       context,
       MaterialPageRoute(
-        builder: (_) =>
-            LobbyScreen(server: server, serverManager: widget.serverManager),
+        builder: (_) => LobbyScreen(
+          server: server,
+          serverManager: widget.serverManager,
+          musicEnabled: widget.musicEnabled,
+          sfxEnabled: widget.sfxEnabled,
+          darkModeEnabled: widget.darkModeEnabled,
+          playerName: widget.playerName,
+          onSettingsChanged: widget.onSettingsChanged,
+          onSignOut: widget.onSignOut,
+        ),
       ),
     );
   }
 
-  Future<void> openLobby(GameServer server, {bool spectate = false}) async {
+  Future<void> openLobby(
+    GameServer server, {
+    bool spectate = false,
+  }) async {
     if (_busy) return;
+
     setState(() => _joining = true);
 
     try {
@@ -81,10 +114,13 @@ class _JoinServerScreenState extends State<JoinServerScreen> {
         server,
         spectate: spectate,
       );
+
       if (!mounted) return;
+
       _goToLobby(joined);
     } on ServerException catch (e) {
       if (!mounted) return;
+
       setState(() => _joining = false);
       _showMessage(e.message);
       _refresh();
@@ -92,6 +128,8 @@ class _JoinServerScreenState extends State<JoinServerScreen> {
   }
 
   Future<void> joinWithCode() async {
+    if (_busy) return;
+
     final code = _codeController.text.trim();
 
     if (code.isEmpty) {
@@ -100,16 +138,21 @@ class _JoinServerScreenState extends State<JoinServerScreen> {
     }
 
     setState(() => _joining = true);
+
     GameServer? server;
+
     try {
       server = await widget.serverManager.findServer(code);
     } on ServerException catch (e) {
       if (!mounted) return;
+
       setState(() => _joining = false);
       _showMessage(e.message);
       return;
     }
+
     if (!mounted) return;
+
     setState(() => _joining = false);
 
     if (server == null) {
@@ -122,18 +165,26 @@ class _JoinServerScreenState extends State<JoinServerScreen> {
 
   Future<void> quickMatch() async {
     if (_busy) return;
+
     final cancel = Completer<void>();
+
     setState(() => _quickMatchCancel = cancel);
 
     try {
       final server = await widget.serverManager.quickMatch(
         cancel: cancel.future,
       );
+
       if (!mounted) return;
+
       setState(() => _quickMatchCancel = null);
-      if (server != null) _goToLobby(server);
+
+      if (server != null) {
+        _goToLobby(server);
+      }
     } on ServerException catch (e) {
       if (!mounted) return;
+
       setState(() => _quickMatchCancel = null);
       _showMessage(e.message);
     }
@@ -141,7 +192,10 @@ class _JoinServerScreenState extends State<JoinServerScreen> {
 
   void cancelQuickMatch() {
     final cancel = _quickMatchCancel;
-    if (cancel != null && !cancel.isCompleted) cancel.complete();
+
+    if (cancel != null && !cancel.isCompleted) {
+      cancel.complete();
+    }
   }
 
   @override
@@ -153,7 +207,9 @@ class _JoinServerScreenState extends State<JoinServerScreen> {
 
   Widget _buildServerList() {
     if (_loading) {
-      return const Center(child: CircularProgressIndicator());
+      return const Center(
+        child: CircularProgressIndicator(),
+      );
     }
 
     if (_loadError != null) {
@@ -165,7 +221,10 @@ class _JoinServerScreenState extends State<JoinServerScreen> {
             const SizedBox(height: 10),
             Text(_loadError!, textAlign: TextAlign.center),
             const SizedBox(height: 10),
-            TextButton(onPressed: _refresh, child: const Text('RETRY')),
+            TextButton(
+              onPressed: _refresh,
+              child: const Text('RETRY'),
+            ),
           ],
         ),
       );
@@ -195,7 +254,9 @@ class _JoinServerScreenState extends State<JoinServerScreen> {
 
           return Card(
             child: ListTile(
-              leading: const CircleAvatar(child: Icon(Icons.groups)),
+              leading: const CircleAvatar(
+                child: Icon(Icons.groups),
+              ),
               title: Text(server.name),
               subtitle: Text(
                 '${server.connectedPlayers}/${server.maxPlayers} players'
@@ -204,7 +265,10 @@ class _JoinServerScreenState extends State<JoinServerScreen> {
               trailing: ElevatedButton(
                 onPressed: _busy
                     ? null
-                    : () => openLobby(server, spectate: !canJoin),
+                    : () => openLobby(
+                          server,
+                          spectate: !canJoin,
+                        ),
                 child: Text(canJoin ? 'JOIN' : 'WATCH'),
               ),
             ),
@@ -219,11 +283,39 @@ class _JoinServerScreenState extends State<JoinServerScreen> {
     final searching = _quickMatchCancel != null;
 
     return Scaffold(
+      drawer: AppDrawer(
+        serverManager: widget.serverManager,
+        currentScreen: AppScreen.joinServer,
+        musicEnabled: widget.musicEnabled,
+        sfxEnabled: widget.sfxEnabled,
+        darkModeEnabled: widget.darkModeEnabled,
+        playerName: widget.playerName,
+        onSettingsChanged: widget.onSettingsChanged,
+        onSignOut: widget.onSignOut,
+      ),
       appBar: AppBar(
         title: const Text('Join Server'),
         centerTitle: true,
-        backgroundColor: const Color(0xFF276B50),
-        foregroundColor: Colors.white,
+        leadingWidth: 104,
+        leading: Row(
+          children: [
+            Builder(
+              builder: (context) => IconButton(
+                tooltip: 'Open menu',
+                icon: const Icon(Icons.menu),
+                onPressed: () => Scaffold.of(context).openDrawer(),
+              ),
+            ),
+            IconButton(
+              tooltip: 'Back to Main Menu',
+              icon: const Icon(Icons.arrow_back),
+              onPressed: () => Navigator.popUntil(
+                context,
+                (route) => route.isFirst,
+              ),
+            ),
+          ],
+        ),
       ),
       body: Padding(
         padding: const EdgeInsets.all(20),
@@ -245,7 +337,9 @@ class _JoinServerScreenState extends State<JoinServerScreen> {
                       )
                     : const Icon(Icons.bolt),
                 label: Text(
-                  searching ? 'SEARCHING… TAP TO CANCEL' : 'QUICK MATCH',
+                  searching
+                      ? 'SEARCHING… TAP TO CANCEL'
+                      : 'QUICK MATCH',
                   style: const TextStyle(fontWeight: FontWeight.bold),
                 ),
               ),
@@ -253,7 +347,10 @@ class _JoinServerScreenState extends State<JoinServerScreen> {
             const SizedBox(height: 25),
             const Text(
               'Join with a Code',
-              style: TextStyle(fontSize: 21, fontWeight: FontWeight.bold),
+              style: TextStyle(
+                fontSize: 21,
+                fontWeight: FontWeight.bold,
+              ),
             ),
             const SizedBox(height: 12),
             Row(
@@ -282,7 +379,10 @@ class _JoinServerScreenState extends State<JoinServerScreen> {
                 const Expanded(
                   child: Text(
                     'Open Matches',
-                    style: TextStyle(fontSize: 21, fontWeight: FontWeight.bold),
+                    style: TextStyle(
+                      fontSize: 21,
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
                 ),
                 IconButton(

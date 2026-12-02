@@ -15,6 +15,62 @@ class ServerManager extends ChangeNotifier {
 
   late final Player currentPlayer;
 
+    // Shop data
+  int jimmies = 0;
+
+  final Set<String> ownedNameColors = {};
+
+  String selectedNameColor = 'Default';
+
+  DateTime? _lastDailyRewardClaim;
+
+  bool get canClaimDailyReward {
+    if (_lastDailyRewardClaim == null) return true;
+
+    return DateTime.now().difference(_lastDailyRewardClaim!) >=
+        const Duration(hours: 24);
+  }
+
+  Duration get dailyRewardTimeRemaining {
+    if (_lastDailyRewardClaim == null) return Duration.zero;
+
+    final remaining = const Duration(hours: 24) -
+        DateTime.now().difference(_lastDailyRewardClaim!);
+
+    return remaining.isNegative ? Duration.zero : remaining;
+  }
+
+  bool claimDailyReward() {
+    if (!canClaimDailyReward) return false;
+
+    jimmies += 100;
+    _lastDailyRewardClaim = DateTime.now();
+
+    notifyListeners();
+    return true;
+  }
+
+  bool purchaseNameColor(String color) {
+    if (ownedNameColors.contains(color)) return false;
+    if (jimmies < 100) return false;
+
+    jimmies -= 100;
+    ownedNameColors.add(color);
+
+    notifyListeners();
+    return true;
+  }
+
+  bool selectNameColor(String color) {
+    if (color != 'Default' && !ownedNameColors.contains(color)) {
+      return false;
+    }
+
+    selectedNameColor = color;
+    notifyListeners();
+    return true;
+  }
+
   GameServer? _activeServer;
   MatchConnection? _connection;
   StreamSubscription<Map<String, dynamic>>? _messageSub;

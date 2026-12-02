@@ -6,15 +6,29 @@ import 'package:flutter/services.dart';
 import '../../models/matchmaking/game_server.dart';
 import '../../models/matchmaking/server_manager.dart';
 import '../../server.dart';
+import '../components/app_drawer.dart';
 
 class LobbyScreen extends StatefulWidget {
   final GameServer server;
   final ServerManager serverManager;
 
+  final bool musicEnabled;
+  final bool sfxEnabled;
+  final bool darkModeEnabled;
+  final String playerName;
+  final Function(bool, bool, bool, String) onSettingsChanged;
+  final VoidCallback onSignOut;
+
   const LobbyScreen({
     super.key,
     required this.server,
     required this.serverManager,
+    required this.musicEnabled,
+    required this.sfxEnabled,
+    required this.darkModeEnabled,
+    required this.playerName,
+    required this.onSettingsChanged,
+    required this.onSignOut,
   });
 
   @override
@@ -22,7 +36,6 @@ class LobbyScreen extends StatefulWidget {
 }
 
 class _LobbyScreenState extends State<LobbyScreen> {
-  // Lobby updates are pushed over the websocket; polling is just a fallback.
   static const _pollInterval = Duration(seconds: 5);
 
   Timer? _pollTimer;
@@ -33,11 +46,18 @@ class _LobbyScreenState extends State<LobbyScreen> {
   @override
   void initState() {
     super.initState();
+
     widget.serverManager.addListener(_onManagerChanged);
-    _pollTimer = Timer.periodic(_pollInterval, (_) => _poll());
+
+    _pollTimer = Timer.periodic(
+      _pollInterval,
+      (_) => _poll(),
+    );
   }
 
   Future<void> _poll() async {
+    if (_leaving) return;
+
     try {
       await widget.serverManager.refreshActiveStatus();
     } on ServerException {
@@ -49,12 +69,19 @@ class _LobbyScreenState extends State<LobbyScreen> {
     if (!mounted || _leaving) return;
 
     if (!identical(widget.serverManager.activeServer, server)) {
-      // Socket closed by the server.
       _leaving = true;
+
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Disconnected from the match.')),
+        const SnackBar(
+          content: Text('Disconnected from the match.'),
+        ),
       );
-      Navigator.popUntil(context, (route) => route.isFirst);
+
+      Navigator.popUntil(
+        context,
+        (route) => route.isFirst,
+      );
+
       return;
     }
 
@@ -63,57 +90,91 @@ class _LobbyScreenState extends State<LobbyScreen> {
 
   Future<void> leaveLobby() async {
     if (_leaving) return;
+
     _leaving = true;
 
     final messenger = ScaffoldMessenger.of(context);
     final navigator = Navigator.of(context);
 
-    await widget.serverManager.leaveServer();
+    try {
+      await widget.serverManager.leaveServer();
+    } catch (error) {
+      _leaving = false;
+
+      if (!mounted) return;
+
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text('Could not leave the server: $error'),
+        ),
+      );
+
+      return;
+    }
+
+    if (!mounted) return;
 
     messenger.showSnackBar(
-      const SnackBar(content: Text('You left the match.')),
+      const SnackBar(
+        content: Text('You left the match.'),
+      ),
     );
+
     navigator.popUntil((route) => route.isFirst);
   }
 
   @override
   void dispose() {
     _pollTimer?.cancel();
+
     widget.serverManager.removeListener(_onManagerChanged);
+
     super.dispose();
   }
 
   List<Widget> _buildPlayerTiles() {
     final me = widget.serverManager.currentPlayer;
     final players = server.status?.players ?? const <MatchPlayer>[];
+
     final tiles = <Widget>[];
 
     for (var slot = 0; slot < server.maxPlayers; slot++) {
       final isMe = slot == server.playerIndex;
+
       MatchPlayer? player;
+
       for (final p in players) {
-        if (p.index == slot) player = p;
+        if (p.index == slot) {
+          player = p;
+        }
       }
 
       if (player == null && !isMe) {
         tiles.add(
           const ListTile(
-            leading: CircleAvatar(child: Icon(Icons.hourglass_empty)),
+            leading: CircleAvatar(
+              child: Icon(Icons.hourglass_empty),
+            ),
             title: Text(
               'Waiting for player…',
               style: TextStyle(color: Colors.grey),
             ),
           ),
         );
+
         continue;
       }
 
       tiles.add(
         ListTile(
           leading: CircleAvatar(
-            child: Icon(isMe ? Icons.person : Icons.person_outline),
+            child: Icon(
+              isMe ? Icons.person : Icons.person_outline,
+            ),
           ),
-          title: Text(isMe ? '${me.name} (you)' : player!.name),
+          title: Text(
+            isMe ? '${me.name} (you)' : player!.name,
+          ),
           trailing: Text(
             'P${slot + 1}',
             style: const TextStyle(
@@ -126,6 +187,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
     }
 
     final spectators = server.status?.spectators ?? 0;
+
     if (spectators > 0) {
       tiles.add(
         ListTile(
@@ -143,12 +205,31 @@ class _LobbyScreenState extends State<LobbyScreen> {
     return PopScope(
       canPop: false,
       child: Scaffold(
+        drawer: AppDrawer(
+          serverManager: widget.serverManager,
+          currentScreen: AppScreen.lobby,
+          musicEnabled: widget.musicEnabled,
+          sfxEnabled: widget.sfxEnabled,
+          darkModeEnabled: widget.darkModeEnabled,
+          playerName: widget.playerName,
+          onSettingsChanged: widget.onSettingsChanged,
+          onSignOut: widget.onSignOut,
+          onLeavingLobby: () {
+            _leaving = true;
+          },
+        ),
         appBar: AppBar(
           automaticallyImplyLeading: false,
           title: const Text('Server Lobby'),
           centerTitle: true,
           backgroundColor: const Color(0xFF276B50),
           foregroundColor: Colors.white,
+          leading: Builder(
+            builder: (context) => IconButton(
+              icon: const Icon(Icons.menu),
+              onPressed: () => Scaffold.of(context).openDrawer(),
+            ),
+          ),
         ),
         body: Padding(
           padding: const EdgeInsets.all(20),
@@ -177,8 +258,8 @@ class _LobbyScreenState extends State<LobbyScreen> {
                       server.isSpectating
                           ? 'You are spectating'
                           : server.createdByMe
-                          ? 'You created this match'
-                          : 'You are a Player',
+                              ? 'You created this match'
+                              : 'You are a Player',
                       style: const TextStyle(
                         fontWeight: FontWeight.bold,
                         color: Color(0xFF276B50),
@@ -204,13 +285,17 @@ class _LobbyScreenState extends State<LobbyScreen> {
                     tooltip: 'Copy match code',
                     icon: const Icon(Icons.copy),
                     onPressed: () async {
-                      await Clipboard.setData(ClipboardData(text: server.code));
+                      await Clipboard.setData(
+                        ClipboardData(text: server.code),
+                      );
 
                       if (!context.mounted) return;
 
                       ScaffoldMessenger.of(context).showSnackBar(
                         const SnackBar(
-                          content: Text('Match code copied to clipboard!'),
+                          content: Text(
+                            'Match code copied to clipboard!',
+                          ),
                         ),
                       );
                     },
@@ -236,7 +321,11 @@ class _LobbyScreenState extends State<LobbyScreen> {
                 ],
               ),
               const SizedBox(height: 10),
-              Expanded(child: ListView(children: _buildPlayerTiles())),
+              Expanded(
+                child: ListView(
+                  children: _buildPlayerTiles(),
+                ),
+              ),
               SizedBox(
                 width: double.infinity,
                 height: 55,
