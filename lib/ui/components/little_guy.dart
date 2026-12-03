@@ -71,8 +71,9 @@ class LittleGuyState extends State<LittleGuy> {
 
       if (close) dialogfuture.whenComplete(() => done = true);
     } else {
-      if (dialogKey.currentState! is _LittleGuyDialogState)
-        throw new Exception("Key not connected to dialog");
+      if (dialogKey.currentState! is _LittleGuyDialogState) {
+        throw Exception("Key not connected to dialog");
+      }
       var dialog = dialogKey.currentState as _LittleGuyDialogState;
       dialog.setState(() {
         dialog.close = close;
@@ -175,8 +176,8 @@ class _LittleGuyPainter extends CustomPainter {
   static const _ink = Color(0xFF000000);
   static const _paper = Color(0xFFFFFFFF);
 
-  static const mouthCenter = const Offset(5.7, 6.1);
-  static const eyeCenter = const Offset(5.7, 4.0);
+  static const mouthCenter = Offset(5.7, 6.1);
+  static const eyeCenter = Offset(5.7, 4.0);
 
   @override
   void paint(Canvas canvas, Size size) {

@@ -1,7 +1,26 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
+}
+
+// ARCore Cloud Anchors sign in with an API key (no OAuth client / SHA-1 needed).
+// Set `arcore.apiKey=...` in android/local.properties (git-ignored) or the
+// ARCORE_API_KEY environment variable. See CLOUD_ANCHORS.md.
+val arcoreApiKey: String = run {
+    val properties = Properties()
+    val file = rootProject.file("local.properties")
+    if (file.exists()) file.inputStream().use { properties.load(it) }
+    properties.getProperty("arcore.apiKey")?.trim()?.takeIf { it.isNotEmpty() }
+        ?: System.getenv("ARCORE_API_KEY")?.trim().orEmpty()
+}
+if (arcoreApiKey.isEmpty()) {
+    logger.warn(
+        "ARCore API key not set (arcore.apiKey in android/local.properties). " +
+            "Shared AR cloud anchors will fail with ERROR_NOT_AUTHORIZED.",
+    )
 }
 
 android {
@@ -27,6 +46,7 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        manifestPlaceholders["arcoreApiKey"] = arcoreApiKey
     }
 
     buildTypes {
