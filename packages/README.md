@@ -11,3 +11,14 @@ without its example, tests and diagrams. The only change is `ios/Classes/JWTGene
 - the signed token is trimmed
 
 Search for "Patched" to find the changes.
+
+Android (`android/src/main/kotlin/.../CloudAnchorHandler.kt` and `AndroidARView.kt`):
+
+- hosting and resolving use ARCore's `hostCloudAnchorAsync` / `resolveCloudAnchorAsync`
+  callbacks. The original polled `Frame.updatedAnchors` from the UI thread, could miss the
+  frame where the task finished, and then showed "hosting" forever
+- the upload error message names the anchor, `(anchor <name>)`
+
+Dart (`lib/managers/ar_session_manager.dart`): `ARSessionManager.onErrorReceived` lets the
+app react to native errors (the default snackbar is still shown). The iOS upload error also
+names the anchor.

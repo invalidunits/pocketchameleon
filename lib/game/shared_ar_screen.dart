@@ -82,6 +82,10 @@ class _SharedArScreenState extends State<SharedArScreen> {
   /// keyless auth allows 1; OAuth allows up to 365.
   static const int _anchorTtlDays = 1;
 
+  /// Gives up on hosting if the plugin hasn't answered by then.
+  static const Duration _hostTimeout = Duration(seconds: 60);
+  Timer? _hostTimer;
+
   ARSessionManager? _session;
   ARObjectManager? _objects;
   ARAnchorManager? _anchors;
@@ -120,6 +124,7 @@ class _SharedArScreenState extends State<SharedArScreen> {
   @override
   void dispose() {
     _messagesSub?.cancel();
+    _hostTimer?.cancel();
     widget.serverManager.removeListener(_onManagerChanged);
     _session?.dispose();
     super.dispose();
@@ -165,6 +170,7 @@ class _SharedArScreenState extends State<SharedArScreen> {
     anchors.initGoogleCloudAnchorMode();
 
     session.onPlaneOrPointTap = _onTap;
+    session.onErrorReceived = _onPluginError;
     anchors.onAnchorUploaded = _onAnchorUploaded;
     anchors.onAnchorDownloaded = _onAnchorDownloaded;
 
@@ -213,6 +219,12 @@ class _SharedArScreenState extends State<SharedArScreen> {
     }
     _anchor = anchor;
     _setPhase(_Phase.hosting);
+    _hostTimer?.cancel();
+    _hostTimer = Timer(_hostTimeout, () {
+      if (_phase != _Phase.hosting || !identical(_anchor, anchor)) return;
+      _snack('Saving the anchor took too long. Move around the spot, then tap it again.');
+      _abandonHosting();
+    });
 
     final uploading = await anchors.uploadAnchor(anchor) ?? false;
     if (!uploading) {
@@ -223,8 +235,28 @@ class _SharedArScreenState extends State<SharedArScreen> {
     // Hosting takes a few seconds; keep the area in view.
   }
 
+  /// Drops the anchor we were hosting so the next tap can try again.
+  void _abandonHosting() {
+    _hostTimer?.cancel();
+    _clearScene();
+    _setPhase(_Phase.needHost);
+  }
+
+  /// The plugin already shows its own snackbar; this only gets the screen out
+  /// of a phase that will never finish.
+  void _onPluginError(String message) {
+    final anchor = _anchor;
+    if (_phase == _Phase.hosting &&
+        anchor != null &&
+        message.contains('uploading anchor') &&
+        message.contains('(anchor ${anchor.name})')) {
+      _abandonHosting();
+    }
+  }
+
   void _onAnchorUploaded(ARAnchor anchor) {
     if (!identical(anchor, _anchor)) return;
+    _hostTimer?.cancel();
     final id = (anchor as ARPlaneAnchor).cloudanchorid;
     if (id == null || id.isEmpty) return;
     // The server clears old objects and echoes {"type":"cloudAnchor"} to
@@ -427,6 +459,7 @@ class _SharedArScreenState extends State<SharedArScreen> {
 
   void _setPhase(_Phase phase) {
     if (_phase == phase) return;
+    if (phase != _Phase.hosting) _hostTimer?.cancel();
     if (mounted) setState(() => _phase = phase);
   }
 

@@ -836,7 +836,7 @@ class IosARView: NSObject, FlutterPlatformView, ARSCNViewDelegate, UIGestureReco
                     parent.anchorManagerChannel.invokeMethod("onCloudAnchorUploaded", arguments: args)
                 } else {
                     print("Error uploading anchor, state: \(parent.decodeCloudAnchorState(state: cloudState))")
-                    parent.sessionManagerChannel.invokeMethod("onError", arguments: ["Error uploading anchor, state: \(parent.decodeCloudAnchorState(state: cloudState))"])
+                    parent.sessionManagerChannel.invokeMethod("onError", arguments: ["Error uploading anchor, state: \(parent.decodeCloudAnchorState(state: cloudState)) (anchor \(anchorName ?? ""))"])
                     return
                 }
             }
