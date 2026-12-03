@@ -37,6 +37,18 @@ import '../models/matchmaking/server_manager.dart';
 ///   server -> client  {"type":"objects","cloudAnchorId","objects":[...]}
 ///   server -> client  {"type":"objectPlaced","player","x","y","z","yaw"}
 ///   server -> client  {"type":"objectRemoved","player"}
+///
+/// Hide-and-seek round (see Round.cs). Once every player (at least
+/// minPlayers) has the anchor, the server starts a 1-minute hiding phase, then
+/// a 1-minute searching phase:
+///   client -> server  {"type":"synced","anchorId"}   we have the match's anchor
+///   client -> server  {"type":"doneHiding"}          lock our object
+///   client -> server  {"type":"newRound"}            after the round finished
+///   client -> server  {"type":"getRound"}
+///   server -> client  {"type":"round","phase","remainingMs","durationMs",
+///                      "synced":[...],"doneHiding":[...],"minPlayers"}
+/// While hiding, the server only shows each player their own object; searching
+/// starts early when everyone is done hiding.
 class SharedArScreen extends StatefulWidget {
   final GameServer server;
   final ServerManager serverManager;
@@ -67,6 +79,9 @@ enum _Phase {
   /// Anchor present: tapping places objects.
   ready,
 }
+
+/// Server-side round phase.
+enum _Round { setup, hiding, searching, finished }
 
 class _SharedObject {
   final vm.Vector3 position; // anchor-local, metres
@@ -111,6 +126,18 @@ class _SharedArScreenState extends State<SharedArScreen> {
 
   bool _busy = false;
 
+  _Round _round = _Round.setup;
+  Set<int> _syncedPlayers = {};
+  Set<int> _donePlayers = {};
+  int _minPlayers = 2;
+
+  /// When the current hiding/searching phase ends, by our own clock.
+  DateTime? _roundEndsAt;
+  Timer? _countdownTicker;
+
+  /// Anchor id we last told the server we have.
+  String? _reportedSyncedId;
+
   int? get _myIndex => widget.server.playerIndex;
   bool get _isSpectator => _myIndex == null;
 
@@ -125,6 +152,7 @@ class _SharedArScreenState extends State<SharedArScreen> {
   void dispose() {
     _messagesSub?.cancel();
     _hostTimer?.cancel();
+    _countdownTicker?.cancel();
     widget.serverManager.removeListener(_onManagerChanged);
     _session?.dispose();
     super.dispose();
@@ -176,6 +204,7 @@ class _SharedArScreenState extends State<SharedArScreen> {
 
     _viewReady = true;
     _send({'type': 'getObjects'});
+    _send({'type': 'getRound'});
     _syncWithServer();
   }
 
@@ -311,7 +340,11 @@ class _SharedArScreenState extends State<SharedArScreen> {
         case _Phase.needHost:
           await _hostAnchorAt(hit);
         case _Phase.ready:
-          await _placeObjectAt(hit);
+          if (_canHide) {
+            await _placeObjectAt(hit);
+          } else if (_round == _Round.hiding) {
+            _snack('Your cube is locked in. Wait for the others.');
+          }
         case _Phase.starting:
         case _Phase.hosting:
         case _Phase.resolving:
@@ -381,21 +414,120 @@ class _SharedArScreenState extends State<SharedArScreen> {
         _serverStateKnown = true;
         final list = message['objects'];
         if (list is List) {
-          for (final entry in list.whereType<Map<String, dynamic>>()) {
+          // The server sends every object we may see right now, so drop the rest.
+          final entries = list.whereType<Map<String, dynamic>>().toList();
+          final keep = entries
+              .map((e) => (e['player'] as num?)?.toInt())
+              .whereType<int>()
+              .toSet();
+          for (final player in _sharedObjects.keys.toList()) {
+            if (!keep.contains(player)) _removeObject(player);
+          }
+          for (final entry in entries) {
             _applyObject(entry);
           }
         }
         _syncWithServer();
+      case 'round':
+        _applyRound(message);
       case 'objectPlaced':
         _applyObject(message);
       case 'objectRemoved':
         final player = (message['player'] as num?)?.toInt();
         if (player == null) return;
-        _sharedObjects.remove(player);
-        final node = _nodes.remove(player);
-        if (node != null) _objects?.removeNode(node);
-        if (mounted) setState(() {});
+        _removeObject(player);
     }
+  }
+
+  void _removeObject(int player) {
+    _sharedObjects.remove(player);
+    final node = _nodes.remove(player);
+    if (node != null) _objects?.removeNode(node);
+    if (mounted) setState(() {});
+  }
+
+  // ---------------------------------------------------------------------------
+  // Round (hiding / searching)
+  // ---------------------------------------------------------------------------
+
+  bool get _isDoneHiding => _myIndex != null && _donePlayers.contains(_myIndex);
+
+  bool get _canHide =>
+      !_isSpectator && _round == _Round.hiding && !_isDoneHiding;
+
+  void _applyRound(Map<String, dynamic> json) {
+    if (!mounted) return;
+    final round = _Round.values.firstWhere(
+      (r) => r.name == json['phase'],
+      orElse: () => _Round.setup,
+    );
+    Set<int> indices(Object? list) => list is List
+        ? list.whereType<num>().map((n) => n.toInt()).toSet()
+        : <int>{};
+
+    final previous = _round;
+    final remainingMs = (json['remainingMs'] as num?)?.toInt() ?? 0;
+    final timed = round == _Round.hiding || round == _Round.searching;
+
+    setState(() {
+      _round = round;
+      _syncedPlayers = indices(json['synced']);
+      _donePlayers = indices(json['doneHiding']);
+      _minPlayers = (json['minPlayers'] as num?)?.toInt() ?? _minPlayers;
+      _roundEndsAt = timed
+          ? DateTime.now().add(Duration(milliseconds: remainingMs))
+          : null;
+    });
+
+    _countdownTicker?.cancel();
+    if (timed) {
+      _countdownTicker = Timer.periodic(const Duration(milliseconds: 500), (_) {
+        if (mounted) setState(() {});
+      });
+    }
+
+    if (round != previous) {
+      switch (round) {
+        case _Round.hiding:
+          _snack(_isSpectator
+              ? 'The players are hiding.'
+              : 'Hide! Tap a surface to place your cube somewhere sneaky.');
+        case _Round.searching:
+          _snack('Time to search! Everyone\'s cube is now visible.');
+        case _Round.finished:
+          _snack('Round over.');
+        case _Round.setup:
+          break;
+      }
+    }
+    // The server may have forgotten we're synced (new anchor, new round).
+    if (round == _Round.setup && !_syncedPlayers.contains(_myIndex)) {
+      _reportedSyncedId = null;
+    }
+    _reportSynced();
+  }
+
+  /// Tells the server once our device has the match's current anchor.
+  void _reportSynced() {
+    final id = _anchor?.cloudanchorid;
+    if (_isSpectator || _phase != _Phase.ready || id == null) return;
+    if (id != _serverAnchorId || id == _reportedSyncedId) return;
+    _reportedSyncedId = id;
+    _send({'type': 'synced', 'anchorId': id});
+  }
+
+  void _doneHiding() {
+    if (!_canHide || !_sharedObjects.containsKey(_myIndex)) return;
+    _send({'type': 'doneHiding'});
+  }
+
+  String get _countdown {
+    final endsAt = _roundEndsAt;
+    if (endsAt == null) return '';
+    var left = endsAt.difference(DateTime.now());
+    if (left.isNegative) left = Duration.zero;
+    final seconds = (left.inMilliseconds / 1000).ceil();
+    return '${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2, '0')}';
   }
 
   void _applyObject(Map<String, dynamic> json) {
@@ -461,6 +593,7 @@ class _SharedArScreenState extends State<SharedArScreen> {
     if (_phase == phase) return;
     if (phase != _Phase.hosting) _hostTimer?.cancel();
     if (mounted) setState(() => _phase = phase);
+    if (phase == _Phase.ready) _reportSynced();
   }
 
   void _snack(String text) {
@@ -486,9 +619,30 @@ class _SharedArScreenState extends State<SharedArScreen> {
         return 'Finding the shared anchor… point your phone at the spot the '
             'other player chose and move around it slowly.';
       case _Phase.ready:
-        return _isSpectator
-            ? 'Spectating.'
-            : 'Tap a surface to place your cube. Tap again to move it.';
+        return _roundInstruction;
+    }
+  }
+
+  String get _roundInstruction {
+    switch (_round) {
+      case _Round.setup:
+        final players = widget.server.status?.players.length ?? 0;
+        if (players < _minPlayers) {
+          return 'Shared anchor ready. Waiting for at least $_minPlayers '
+              'players to join…';
+        }
+        return 'Shared anchor ready. Hiding starts when every player has '
+            'found it…';
+      case _Round.hiding:
+        if (_isSpectator) return 'Players are hiding their cubes.';
+        if (_isDoneHiding) return 'Hidden! Waiting for the others to finish…';
+        return _sharedObjects.containsKey(_myIndex)
+            ? 'Tap again to move your cube, then press Done hiding.'
+            : 'Hide your cube: tap a surface to place it.';
+      case _Round.searching:
+        return 'Search! Find everyone\'s cubes.';
+      case _Round.finished:
+        return 'Round over.';
     }
   }
 
@@ -500,9 +654,75 @@ class _SharedArScreenState extends State<SharedArScreen> {
     return 'Player ${index + 1}';
   }
 
+  /// Who has the anchor (setup) or who is done hiding (hiding).
+  Widget _buildPlayerStatus() {
+    final players = [...?widget.server.status?.players]
+      ..sort((a, b) => a.index.compareTo(b.index));
+    if (players.isEmpty) return const SizedBox.shrink();
+
+    String status(int index) {
+      switch (_round) {
+        case _Round.setup:
+          return _syncedPlayers.contains(index) ? 'ready' : 'finding anchor…';
+        case _Round.hiding:
+          return _donePlayers.contains(index) ? 'hidden' : 'hiding…';
+        case _Round.searching:
+        case _Round.finished:
+          return '';
+      }
+    }
+
+    if (_round == _Round.searching || _round == _Round.finished) {
+      return const SizedBox.shrink();
+    }
+    return Positioned(
+      left: 12,
+      bottom: 24,
+      child: IgnorePointer(
+        child: Container(
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(
+            color: Colors.black.withValues(alpha: 0.65),
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (final p in players)
+                Text(
+                  '${_playerName(p.index)}: ${status(p.index)}',
+                  style: const TextStyle(color: Colors.white),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// "Done hiding" while hiding, "Play again" once the round is over.
+  Widget _buildRoundButton() {
+    Widget? button;
+    if (_canHide) {
+      final placedMine = _sharedObjects.containsKey(_myIndex);
+      button = FilledButton.icon(
+        onPressed: placedMine ? _doneHiding : null,
+        icon: const Icon(Icons.check),
+        label: const Text('Done hiding'),
+      );
+    } else if (_round == _Round.finished) {
+      button = FilledButton.icon(
+        onPressed: () => _send({'type': 'newRound'}),
+        icon: const Icon(Icons.replay),
+        label: const Text('Play again'),
+      );
+    }
+    if (button == null) return const SizedBox.shrink();
+    return Positioned(right: 12, bottom: 24, child: button);
+  }
+
   @override
   Widget build(BuildContext context) {
-    final placed = _sharedObjects.keys.toList()..sort();
     return Scaffold(
       appBar: AppBar(
         title: const Text('Shared AR'),
@@ -510,6 +730,7 @@ class _SharedArScreenState extends State<SharedArScreen> {
         foregroundColor: Colors.white,
         actions: [
           if (!_isSpectator &&
+              (_round == _Round.setup || _round == _Round.finished) &&
               (_phase == _Phase.ready ||
                   _phase == _Phase.resolving ||
                   _phase == _Phase.hosting))
@@ -575,33 +796,41 @@ class _SharedArScreenState extends State<SharedArScreen> {
               ),
             ),
           ),
-          if (placed.isNotEmpty)
+          if (_roundEndsAt != null)
             Positioned(
-              left: 12,
-              bottom: 24,
+              top: 100,
+              left: 0,
+              right: 0,
               child: IgnorePointer(
-                child: Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: 0.65),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      for (final i in placed)
-                        Text(
-                          '${_playerName(i)}: '
-                          '(${_sharedObjects[i]!.position.x.toStringAsFixed(2)}, '
-                          '${_sharedObjects[i]!.position.z.toStringAsFixed(2)}) m '
-                          'from anchor',
-                          style: const TextStyle(color: Colors.white),
-                        ),
-                    ],
+                child: Center(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 18,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: (_round == _Round.hiding
+                              ? const Color(0xFF276B50)
+                              : const Color(0xFFB4532A))
+                          .withValues(alpha: 0.9),
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Text(
+                      '${_round == _Round.hiding ? 'HIDING' : 'SEARCHING'}  '
+                      '$_countdown',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 22,
+                        fontWeight: FontWeight.bold,
+                        fontFeatures: [FontFeature.tabularFigures()],
+                      ),
+                    ),
                   ),
                 ),
               ),
             ),
+          if (_phase == _Phase.ready) _buildPlayerStatus(),
+          if (_phase == _Phase.ready && !_isSpectator) _buildRoundButton(),
         ],
       ),
     );
