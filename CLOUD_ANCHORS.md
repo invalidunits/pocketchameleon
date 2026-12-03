@@ -23,9 +23,8 @@ Nothing below can be done from the code: it needs your Google account.
 1. In the [Google Cloud Console](https://console.cloud.google.com), create or pick
    a project and enable the
    [ARCore API](https://console.cloud.google.com/apis/library/arcore.googleapis.com).
-   If the console also offers the older *ARCore Cloud Anchor API*
-   (`arcorecloudanchor.googleapis.com`), enable that too: the plugin's iOS code
-   still signs its token for that audience.
+   The plugin is a local copy in `packages/ar_flutter_plugin_plus` whose iOS token
+   now targets this API (`https://arcore.googleapis.com/`); see `packages/README.md`.
 2. **Android (API key, no SHA-1 needed):**
    - APIs & Services → Credentials → Create credentials → **API key**. Under API
      restrictions you can limit it to the ARCore API. Leave *Application
@@ -54,6 +53,11 @@ Nothing below can be done from the code: it needs your Google account.
      app bundle; Flutter assets don't count.
    - It is git-ignored. Don't commit it: anyone with it can use your project's
      quota.
+
+- If iOS still shows `ERROR_NOT_AUTHORIZED`: check that the ARCore API is enabled
+     in the **same** project as the service account (`project_id` in the JSON), and
+     that the app was rebuilt after the key was added. The token lasts 1 hour from
+     when the AR screen opens; reopen the screen after that.
 
 Hosted anchors last 1 day (`_anchorTtlDays` in `lib/game/shared_ar_screen.dart`),
 which is plenty for a match.
