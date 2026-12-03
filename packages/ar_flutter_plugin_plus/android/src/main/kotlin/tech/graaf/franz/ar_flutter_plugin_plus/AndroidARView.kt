@@ -689,9 +689,7 @@ internal class AndroidARView(
 
         // Feature points are rendered in the GL renderer when enabled.
         
-        val updatedAnchors = frame.updatedAnchors
-        // Notify the cloudManager of all the updates.
-        if (this::cloudAnchorHandler.isInitialized) { cloudAnchorHandler.onUpdate(updatedAnchors) }
+        // Patched: cloud anchor results now arrive through CloudAnchorHandler's async callbacks.
 
         // Check for image tracking
         checkForTrackedImages()
@@ -1234,33 +1232,26 @@ internal class AndroidARView(
     }
 
     private inner class cloudAnchorUploadedListener: CloudAnchorHandler.CloudAnchorListener {
-        override fun onCloudTaskComplete(anchorName: String?, anchor: Anchor?) {
-            val cloudState = anchor!!.cloudAnchorState
-            if (cloudState.isError) {
-                Log.e(TAG, "Error uploading anchor, state $cloudState")
-                sessionManagerChannel.invokeMethod("onError", listOf("Error uploading anchor, state $cloudState"))
+        override fun onCloudTaskComplete(anchorName: String?, anchor: Anchor?, cloudAnchorId: String?, state: Anchor.CloudAnchorState) {
+            if (state != Anchor.CloudAnchorState.SUCCESS || cloudAnchorId == null) {
+                Log.e(TAG, "Error uploading anchor, state $state")
+                sessionManagerChannel.invokeMethod("onError", listOf("Error uploading anchor, state $state (anchor $anchorName)"))
                 return
             }
-            // Swap old and new anchor for the name
-            if (anchorName != null) {
-                val oldAnchor = anchorsByName[anchorName]
-                anchorsByName[anchorName] = anchor!!
-                oldAnchor?.detach()
-            }
+            // Patched: the async API hosts the existing anchor in place, so there is no anchor to swap.
 
             val args = HashMap<String, String?>()
             args["name"] = anchorName
-            args["cloudanchorid"] = anchor.cloudAnchorId
+            args["cloudanchorid"] = cloudAnchorId
             anchorManagerChannel.invokeMethod("onCloudAnchorUploaded", args)
         }
     }
 
     private inner class cloudAnchorDownloadedListener: CloudAnchorHandler.CloudAnchorListener {
-        override fun onCloudTaskComplete(anchorName: String?, anchor: Anchor?) {
-            val cloudState = anchor!!.cloudAnchorState
-            if (cloudState.isError) {
-                Log.e(TAG, "Error downloading anchor, state $cloudState")
-                sessionManagerChannel.invokeMethod("onError", listOf("Error downloading anchor, state $cloudState"))
+        override fun onCloudTaskComplete(anchorName: String?, anchor: Anchor?, cloudAnchorId: String?, state: Anchor.CloudAnchorState) {
+            if (state != Anchor.CloudAnchorState.SUCCESS || anchor == null) {
+                Log.e(TAG, "Error downloading anchor, state $state")
+                sessionManagerChannel.invokeMethod("onError", listOf("Error downloading anchor, state $state"))
                 return
             }
             val anchorIdName = anchorName ?: ""

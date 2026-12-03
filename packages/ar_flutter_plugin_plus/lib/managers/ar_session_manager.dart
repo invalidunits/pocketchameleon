@@ -121,6 +121,8 @@ class ARSessionManager {
     try {
       switch (call.method) {
         case 'onError':
+          // Patched for PocketChameleon: let the app react to native errors.
+          onErrorReceived?.call(call.arguments[0].toString());
           onError(call.arguments[0]);
           print(call.arguments);
           break;
@@ -255,6 +257,10 @@ class ARSessionManager {
   }
 
   /// Displays the [errorMessage] in a snackbar of the parent widget
+  /// Patched for PocketChameleon: called with every native error message,
+  /// before the default snackbar is shown.
+  void Function(String message)? onErrorReceived;
+
   onError(String errorMessage) {
     ScaffoldMessenger.of(buildContext).showSnackBar(SnackBar(
         content: Text(errorMessage),
