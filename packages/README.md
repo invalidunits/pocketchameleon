@@ -18,6 +18,9 @@ Android (`android/src/main/kotlin/.../CloudAnchorHandler.kt` and `AndroidARView.
   callbacks. The original polled `Frame.updatedAnchors` from the UI thread, could miss the
   frame where the task finished, and then showed "hosting" forever
 - the upload error message names the anchor, `(anchor <name>)`
+- taps on a node send `onNodeTap` (like iOS) instead of `onPlaneOrPointTap`: the tap ray is
+  tested against each node's origin within `NODE_PICK_RADIUS` (10 cm). The original Android
+  view never reported node taps
 
 Dart (`lib/managers/ar_session_manager.dart`): `ARSessionManager.onErrorReceived` lets the
 app react to native errors (the default snackbar is still shown). The iOS upload error also

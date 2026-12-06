@@ -72,6 +72,8 @@ internal class AndroidARView(
         creationParams: Map<String?, Any?>?
 ) : PlatformView {
     companion object {
+        /** Patched: how close (metres) a tap ray must pass a node's origin to hit it. */
+        private const val NODE_PICK_RADIUS = 0.1f
         private val cachedImageDatabaseBytes: MutableMap<String, ByteArray> = mutableMapOf()
     }
     private val TAG = "AndroidARView"
@@ -1039,6 +1041,62 @@ internal class AndroidARView(
         return hit?.hitPose
     }
 
+    /**
+     * Patched for PocketChameleon: the node whose origin lies closest to the
+     * ray through screen point (x, y), within [NODE_PICK_RADIUS] metres of
+     * the ray, nearest the camera first. Null if none.
+     */
+    private fun pickNode(frame: Frame, x: Float, y: Float): String? {
+        if (nodesByName.isEmpty()) return null
+        val width = glSurfaceView.width
+        val height = glSurfaceView.height
+        if (width <= 0 || height <= 0) return null
+        val camera = frame.camera
+        if (camera.trackingState != TrackingState.TRACKING) return null
+
+        val view = FloatArray(16)
+        val projection = FloatArray(16)
+        val viewProjection = FloatArray(16)
+        val inverse = FloatArray(16)
+        camera.getViewMatrix(view, 0)
+        camera.getProjectionMatrix(projection, 0, 0.1f, 100.0f)
+        Matrix.multiplyMM(viewProjection, 0, projection, 0, view, 0)
+        if (!Matrix.invertM(inverse, 0, viewProjection, 0)) return null
+
+        val ndcX = 2f * x / width - 1f
+        val ndcY = 1f - 2f * y / height
+        fun unproject(ndcZ: Float): FloatArray {
+            val out = FloatArray(4)
+            Matrix.multiplyMV(out, 0, inverse, 0, floatArrayOf(ndcX, ndcY, ndcZ, 1f), 0)
+            return floatArrayOf(out[0] / out[3], out[1] / out[3], out[2] / out[3])
+        }
+        val near = unproject(-1f)
+        val far = unproject(1f)
+        var dx = far[0] - near[0]
+        var dy = far[1] - near[1]
+        var dz = far[2] - near[2]
+        val length = Math.sqrt((dx * dx + dy * dy + dz * dz).toDouble()).toFloat()
+        if (length == 0f) return null
+        dx /= length; dy /= length; dz /= length
+
+        var best: String? = null
+        var bestT = Float.MAX_VALUE
+        nodesByName.values.forEach { node ->
+            val pos = getNodeWorldPosition(node)
+            val ox = pos[0] - near[0]
+            val oy = pos[1] - near[1]
+            val oz = pos[2] - near[2]
+            val t = ox * dx + oy * dy + oz * dz
+            if (t < 0f) return@forEach
+            val distSq = ox * ox + oy * oy + oz * oz - t * t
+            if (distSq <= NODE_PICK_RADIUS * NODE_PICK_RADIUS && t < bestT) {
+                bestT = t
+                best = node.name
+            }
+        }
+        return best
+    }
+
     private fun findNearestNode(hitPose: Pose): SimpleNode? {
         if (nodesByName.isEmpty()) return null
         var nearest: SimpleNode? = null
@@ -1207,6 +1265,17 @@ internal class AndroidARView(
         } ?: return
 
         try {
+            // Patched for PocketChameleon: report taps on nodes like iOS does
+            // (onNodeTap instead of onPlaneOrPointTap). The original Android
+            // view never sent onNodeTap.
+            val tappedNode = pickNode(frame, tap.x, tap.y)
+            if (tappedNode != null) {
+                activity.runOnUiThread {
+                    objectManagerChannel.invokeMethod("onNodeTap", listOf(tappedNode))
+                }
+                return
+            }
+
             val allHitResults = frame.hitTest(tap)
             val planeAndPointHitResults = allHitResults.filter { hit ->
                 when (val trackable = hit.trackable) {

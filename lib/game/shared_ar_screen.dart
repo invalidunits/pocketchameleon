@@ -43,12 +43,17 @@ import '../models/matchmaking/server_manager.dart';
 /// a 1-minute searching phase:
 ///   client -> server  {"type":"synced","anchorId"}   we have the match's anchor
 ///   client -> server  {"type":"doneHiding"}          lock our object
+///   client -> server  {"type":"find","player"}       tapped that player's cube
 ///   client -> server  {"type":"newRound"}            after the round finished
 ///   client -> server  {"type":"getRound"}
 ///   server -> client  {"type":"round","phase","remainingMs","durationMs",
-///                      "synced":[...],"doneHiding":[...],"minPlayers"}
+///                      "synced":[...],"doneHiding":[...],
+///                      "found":[{"seeker","players"}],"winner","minPlayers"}
+///   server -> client  {"type":"playerFound","seeker","player"}
 /// While hiding, the server only shows each player their own object; searching
-/// starts early when everyone is done hiding.
+/// starts early when everyone is done hiding. While searching, tapping another
+/// player's cube finds them; the round ends the moment one player has found
+/// everyone else.
 class SharedArScreen extends StatefulWidget {
   final GameServer server;
   final ServerManager serverManager;
@@ -129,6 +134,12 @@ class _SharedArScreenState extends State<SharedArScreen> {
   _Round _round = _Round.setup;
   Set<int> _syncedPlayers = {};
   Set<int> _donePlayers = {};
+
+  /// Who each seeker has found this round.
+  Map<int, Set<int>> _found = {};
+
+  /// The player who found everyone, once the round is over that way.
+  int? _winner;
   int _minPlayers = 2;
 
   /// When the current hiding/searching phase ends, by our own clock.
@@ -199,6 +210,7 @@ class _SharedArScreenState extends State<SharedArScreen> {
 
     session.onPlaneOrPointTap = _onTap;
     session.onErrorReceived = _onPluginError;
+    objects.onNodeTap = _onNodeTap;
     anchors.onAnchorUploaded = _onAnchorUploaded;
     anchors.onAnchorDownloaded = _onAnchorDownloaded;
 
@@ -430,6 +442,15 @@ class _SharedArScreenState extends State<SharedArScreen> {
         _syncWithServer();
       case 'round':
         _applyRound(message);
+      case 'playerFound':
+        final seeker = (message['seeker'] as num?)?.toInt();
+        final player = (message['player'] as num?)?.toInt();
+        if (seeker == null || player == null) return;
+        if (seeker == _myIndex) {
+          _snack('You found ${_playerName(player)}!');
+        } else if (player == _myIndex) {
+          _snack('${_playerName(seeker)} found you!');
+        }
       case 'objectPlaced':
         _applyObject(message);
       case 'objectRemoved':
@@ -452,6 +473,42 @@ class _SharedArScreenState extends State<SharedArScreen> {
 
   bool get _isDoneHiding => _myIndex != null && _donePlayers.contains(_myIndex);
 
+  /// Players [seeker] has to find: everyone else who hid a cube.
+  Set<int> _hidersFor(int seeker) =>
+      _sharedObjects.keys.where((p) => p != seeker).toSet();
+
+  String get _resultText {
+    final winner = _winner;
+    if (winner == null) return 'Time\'s up! Nobody found everyone.';
+    return winner == _myIndex
+        ? 'You found everyone. You win!'
+        : '${_playerName(winner)} found everyone and wins!';
+  }
+
+  /// Tapping a cube while searching finds that player.
+  void _onNodeTap(List<String> names) {
+    if (_isSpectator) return;
+    for (final name in names) {
+      final match = RegExp(r'^shared_obj_p(\d+)$').firstMatch(name);
+      if (match == null) continue;
+      final player = int.parse(match.group(1)!);
+
+      if (_round == _Round.hiding && player == _myIndex) {
+        if (_canHide) _snack('Tap a surface to move your cube there.');
+        return;
+      }
+      if (_round != _Round.searching) return;
+      if (player == _myIndex) {
+        _snack('That\'s your own cube.');
+      } else if (_found[_myIndex]?.contains(player) ?? false) {
+        _snack('You already found ${_playerName(player)}.');
+      } else {
+        _send({'type': 'find', 'player': player});
+      }
+      return;
+    }
+  }
+
   bool get _canHide =>
       !_isSpectator && _round == _Round.hiding && !_isDoneHiding;
 
@@ -473,6 +530,13 @@ class _SharedArScreenState extends State<SharedArScreen> {
       _round = round;
       _syncedPlayers = indices(json['synced']);
       _donePlayers = indices(json['doneHiding']);
+      _found = {
+        for (final entry
+            in (json['found'] as List? ?? const []).whereType<Map>())
+          if (entry['seeker'] is num)
+            (entry['seeker'] as num).toInt(): indices(entry['players']),
+      };
+      _winner = (json['winner'] as num?)?.toInt();
       _minPlayers = (json['minPlayers'] as num?)?.toInt() ?? _minPlayers;
       _roundEndsAt = timed
           ? DateTime.now().add(Duration(milliseconds: remainingMs))
@@ -495,7 +559,7 @@ class _SharedArScreenState extends State<SharedArScreen> {
         case _Round.searching:
           _snack('Time to search! Everyone\'s cube is now visible.');
         case _Round.finished:
-          _snack('Round over.');
+          _snack(_resultText);
         case _Round.setup:
           break;
       }
@@ -640,9 +704,14 @@ class _SharedArScreenState extends State<SharedArScreen> {
             ? 'Tap again to move your cube, then press Done hiding.'
             : 'Hide your cube: tap a surface to place it.';
       case _Round.searching:
-        return 'Search! Find everyone\'s cubes.';
+        if (_isSpectator) return 'Players are searching.';
+        final left = _hidersFor(_myIndex!).difference(_found[_myIndex] ?? {});
+        return left.isEmpty
+            ? 'Search! Tap a cube to find that player.'
+            : 'Search! Tap a cube to find that player. '
+                  '${left.length} left to find.';
       case _Round.finished:
-        return 'Round over.';
+        return _resultText;
     }
   }
 
@@ -654,7 +723,8 @@ class _SharedArScreenState extends State<SharedArScreen> {
     return 'Player ${index + 1}';
   }
 
-  /// Who has the anchor (setup) or who is done hiding (hiding).
+  /// Who has the anchor (setup), who is done hiding (hiding), or how many
+  /// players each has found (searching / finished).
   Widget _buildPlayerStatus() {
     final players = [...?widget.server.status?.players]
       ..sort((a, b) => a.index.compareTo(b.index));
@@ -668,13 +738,13 @@ class _SharedArScreenState extends State<SharedArScreen> {
           return _donePlayers.contains(index) ? 'hidden' : 'hiding…';
         case _Round.searching:
         case _Round.finished:
-          return '';
+          final found = _found[index]?.length ?? 0;
+          final total = _hidersFor(index).length;
+          final crown = _winner == index ? '  🏆' : '';
+          return 'found $found/$total$crown';
       }
     }
 
-    if (_round == _Round.searching || _round == _Round.finished) {
-      return const SizedBox.shrink();
-    }
     return Positioned(
       left: 12,
       bottom: 24,
