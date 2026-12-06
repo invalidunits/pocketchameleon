@@ -7,6 +7,7 @@ import '../../constants.dart';
 import '../../server.dart';
 import 'game_server.dart';
 import 'player.dart';
+import 'round_info.dart';
 
 /// Owns the connection to the match server and the match we're currently in.
 class ServerManager extends ChangeNotifier {
@@ -48,6 +49,40 @@ class ServerManager extends ChangeNotifier {
 
     notifyListeners();
     return true;
+  }
+
+  /// Latest round state of the active match (null until the server sends one).
+  RoundInfo? round;
+
+  /// Jimmies earned in the last round we were rewarded for.
+  int lastReward = 0;
+
+  /// Highest round number of the active match we've been rewarded for.
+  int _rewardedRound = 0;
+
+  /// Credits our reward for a finished round, once per round.
+  void _applyRound(Map<String, dynamic> message) {
+    final info = RoundInfo.fromJson(message);
+    round = info;
+    final me = _activeServer?.playerIndex;
+    if (me != null &&
+        info.results.isNotEmpty &&
+        info.roundNumber > _rewardedRound) {
+      _rewardedRound = info.roundNumber;
+      for (final result in info.results) {
+        if (result.player != me) continue;
+        lastReward = result.reward;
+        jimmies += result.reward;
+      }
+    }
+    notifyListeners();
+  }
+
+  /// Tells the server whether we're in the AR screen ("game") or not ("lobby").
+  void reportScreen(String screen) {
+    final connection = _connection;
+    if (connection == null || connection.isClosed) return;
+    connection.send({'type': 'screen', 'screen': screen});
   }
 
   bool purchaseNameColor(String color) {
@@ -225,10 +260,16 @@ class ServerManager extends ChangeNotifier {
     server.playerIndex = joined.playerIndex;
     _activeServer = server;
     _connection = connection;
+    round = null;
+    lastReward = 0;
+    _rewardedRound = 0;
 
     _messageSub = connection.messages.listen(
       (message) {
         if (message['type'] == 'lobby') _applyLobby(server, message);
+        if (message['type'] == 'round' && identical(server, _activeServer)) {
+          _applyRound(message);
+        }
         _messages.add(message);
       },
       onError: (Object e) => _messages.addError(e),
@@ -242,6 +283,7 @@ class ServerManager extends ChangeNotifier {
     });
 
     _sendName();
+    connection.send({'type': 'getRound'});
     notifyListeners();
 
     // Best effort: pull the initial status so the lobby has player counts.

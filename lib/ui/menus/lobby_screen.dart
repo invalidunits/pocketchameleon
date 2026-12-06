@@ -40,7 +40,11 @@ class _LobbyScreenState extends State<LobbyScreen> {
   static const _pollInterval = Duration(seconds: 5);
 
   Timer? _pollTimer;
+  StreamSubscription<Map<String, dynamic>>? _messagesSub;
   bool _leaving = false;
+
+  /// The AR screen is open on top of us.
+  bool _inGame = false;
 
   GameServer get server => widget.server;
 
@@ -49,6 +53,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
     super.initState();
 
     widget.serverManager.addListener(_onManagerChanged);
+    _messagesSub = widget.serverManager.messages.listen(_onMessage);
 
     _pollTimer = Timer.periodic(
       _pollInterval,
@@ -89,6 +94,100 @@ class _LobbyScreenState extends State<LobbyScreen> {
     setState(() {});
   }
 
+  void _onMessage(Map<String, dynamic> message) {
+    // Someone pressed Start game: everyone goes to the AR screen.
+    if (message['type'] == 'gameStarted') _openGame();
+  }
+
+  /// Opens the shared AR screen; we're back at the lobby when it closes.
+  Future<void> _openGame() async {
+    if (_inGame || _leaving || !mounted) return;
+    setState(() => _inGame = true);
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => SharedArScreen(
+          server: server,
+          serverManager: widget.serverManager,
+        ),
+      ),
+    );
+    if (mounted) setState(() => _inGame = false);
+  }
+
+  void _startGame() {
+    try {
+      widget.serverManager.send({'type': 'startGame'});
+    } on ServerException catch (e) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.toString())),
+      );
+    }
+  }
+
+  /// The main button: start a game, rejoin one in progress, or wait.
+  Widget _buildGameButton() {
+    final round = widget.serverManager.round;
+    final players = server.status?.players ?? const <MatchPlayer>[];
+    final minPlayers = round?.minPlayers ?? 2;
+
+    String label;
+    IconData icon = Icons.play_arrow;
+    VoidCallback? onPressed;
+    String? hint;
+
+    if (round == null) {
+      label = 'CONNECTING…';
+    } else if (round.inProgress) {
+      label = server.isSpectating ? 'WATCH GAME' : 'RETURN TO GAME';
+      icon = Icons.view_in_ar;
+      onPressed = _openGame;
+    } else {
+      final away = players
+          .where((p) => !round.atLobby.contains(p.index))
+          .map((p) => p.name)
+          .toList();
+      if (round.isFinished || away.isNotEmpty) {
+        label = 'START GAME';
+        hint = 'Waiting for ${away.isEmpty ? 'everyone' : away.join(', ')} '
+            'to return to the lobby…';
+      } else if (players.length < minPlayers) {
+        label = 'START GAME';
+        hint = 'Need at least $minPlayers players to start.';
+      } else if (server.isSpectating) {
+        label = 'START GAME';
+        hint = 'Waiting for a player to start the game.';
+      } else {
+        label = 'START GAME';
+        onPressed = _startGame;
+      }
+    }
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (hint != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Text(hint, textAlign: TextAlign.center),
+          ),
+        SizedBox(
+          width: double.infinity,
+          height: 55,
+          child: ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF276B50),
+              foregroundColor: Colors.white,
+            ),
+            icon: Icon(icon),
+            label: Text(label),
+            onPressed: _leaving || _inGame ? null : onPressed,
+          ),
+        ),
+      ],
+    );
+  }
+
   Future<void> leaveLobby() async {
     if (_leaving) return;
 
@@ -127,6 +226,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
   @override
   void dispose() {
     _pollTimer?.cancel();
+    _messagesSub?.cancel();
 
     widget.serverManager.removeListener(_onManagerChanged);
 
@@ -327,29 +427,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
                   children: _buildPlayerTiles(),
                 ),
               ),
-              SizedBox(
-                width: double.infinity,
-                height: 55,
-                child: ElevatedButton.icon(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF276B50),
-                    foregroundColor: Colors.white,
-                  ),
-                  icon: const Icon(Icons.view_in_ar),
-                  label: const Text('OPEN SHARED AR'),
-                  onPressed: _leaving
-                      ? null
-                      : () => Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (_) => SharedArScreen(
-                              server: server,
-                              serverManager: widget.serverManager,
-                            ),
-                          ),
-                        ),
-                ),
-              ),
+              _buildGameButton(),
               const SizedBox(height: 12),
               SizedBox(
                 width: double.infinity,

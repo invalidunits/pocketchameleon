@@ -1,6 +1,6 @@
 # Shared AR with ARCore Cloud Anchors
 
-The **Shared AR** screen (lobby → OPEN SHARED AR) uses
+The **Shared AR** screen (lobby → START GAME, once every player is at the lobby) uses
 [ar_flutter_plugin_plus](https://pub.dev/packages/ar_flutter_plugin_plus), which
 calls Google's ARCore Cloud Anchor API on both Android and iOS.
 

@@ -16,6 +16,7 @@ import 'package:flutter/material.dart';
 import 'package:vector_math/vector_math_64.dart' as vm;
 
 import '../models/matchmaking/game_server.dart';
+import '../models/matchmaking/round_info.dart';
 import '../models/matchmaking/server_manager.dart';
 import 'hider_pose.dart';
 
@@ -47,7 +48,7 @@ import 'hider_pose.dart';
 ///   client -> server  {"type":"cancelSpot"}          drop our spot (not locked in)
 ///   client -> server  {"type":"doneHiding"}          lock in our spot
 ///   client -> server  {"type":"find","player"}       tapped that player's guy
-///   client -> server  {"type":"newRound"}            after the round finished
+///   client -> server  {"type":"screen","screen"}     "game" on open, "lobby" on close
 ///   client -> server  {"type":"getRound"}
 ///   server -> client  {"type":"round","phase","remainingMs","durationMs",
 ///                      "synced":[...],"doneHiding":[...],"spectating":[...],
@@ -58,7 +59,11 @@ import 'hider_pose.dart';
 /// surface picks a spot (shown with a ring); the player then locks it in or
 /// cancels it and picks another. Searching starts early once everyone is locked
 /// in. When hiding time runs out a picked spot locks in by itself, and a player
-/// with no spot spectates the rest of the round. While searching, tapping another
+/// with no spot spectates the rest of the round.
+///
+/// When the round ends a leaderboard shows what everyone found and the Jimmies
+/// they earned (ServerManager credits ours); dismissing it goes back to the
+/// lobby, where the next game starts once everyone is back. While searching, tapping another
 /// player's guy finds them; the round ends the moment one player has found
 /// everyone else.
 class SharedArScreen extends StatefulWidget {
@@ -93,7 +98,7 @@ enum _Phase {
 }
 
 /// Server-side round phase.
-enum _Round { setup, hiding, searching, finished }
+enum _Round { lobby, setup, hiding, searching, finished }
 
 class _SharedObject {
   final vm.Vector3 position; // anchor-local, metres
@@ -137,6 +142,9 @@ class _SharedArScreenState extends State<SharedArScreen> {
 
   bool _busy = false;
 
+  /// Leaderboard of the round that just finished, best first.
+  List<RoundResult> _results = const [];
+
   _Round _round = _Round.setup;
   Set<int> _syncedPlayers = {};
   Set<int> _donePlayers = {};
@@ -172,6 +180,8 @@ class _SharedArScreenState extends State<SharedArScreen> {
     super.initState();
     _messagesSub = widget.serverManager.messages.listen(_onMessage);
     widget.serverManager.addListener(_onManagerChanged);
+    // The server only starts a new game once everyone has left this screen.
+    widget.serverManager.reportScreen('game');
   }
 
   @override
@@ -180,6 +190,7 @@ class _SharedArScreenState extends State<SharedArScreen> {
     _hostTimer?.cancel();
     _countdownTicker?.cancel();
     widget.serverManager.removeListener(_onManagerChanged);
+    widget.serverManager.reportScreen('lobby');
     _session?.dispose();
     super.dispose();
   }
@@ -594,6 +605,10 @@ class _SharedArScreenState extends State<SharedArScreen> {
       _winner = (json['winner'] as num?)?.toInt();
       _endReason = json['endReason'] as String?;
       _spectating = indices(json['spectating']);
+      final results = json['results'];
+      _results = results is List
+          ? results.map(RoundResult.tryParse).whereType<RoundResult>().toList()
+          : const [];
       _minPlayers = (json['minPlayers'] as num?)?.toInt() ?? _minPlayers;
       _roundEndsAt = timed
           ? DateTime.now().add(Duration(milliseconds: remainingMs))
@@ -618,7 +633,12 @@ class _SharedArScreenState extends State<SharedArScreen> {
         case _Round.searching:
           _snack('Time to search! Everyone\'s guy is now visible.');
         case _Round.finished:
-          _snack(_resultText);
+          break; // the leaderboard takes over
+        case _Round.lobby:
+          // The game was called off (not enough players left to start).
+          _snack('The game was called off.');
+          _backToLobby();
+          return;
         case _Round.setup:
           break;
       }
@@ -806,6 +826,8 @@ class _SharedArScreenState extends State<SharedArScreen> {
 
   String get _roundInstruction {
     switch (_round) {
+      case _Round.lobby:
+        return 'Back to the lobby…';
       case _Round.setup:
         final players = widget.server.status?.players.length ?? 0;
         if (players < _minPlayers) {
@@ -855,6 +877,8 @@ class _SharedArScreenState extends State<SharedArScreen> {
 
     String status(int index) {
       switch (_round) {
+        case _Round.lobby:
+          return '';
         case _Round.setup:
           return _syncedPlayers.contains(index) ? 'ready' : 'finding anchor…';
         case _Round.hiding:
@@ -894,8 +918,7 @@ class _SharedArScreenState extends State<SharedArScreen> {
     );
   }
 
-  /// "Lock in" / "Cancel" once we've picked a spot, "Play again" once the
-  /// round is over.
+  /// "Lock in" / "Cancel" once we've picked a spot.
   Widget _buildRoundButton() {
     Widget? button;
     if (_canHide && _hasSpot) {
@@ -916,15 +939,93 @@ class _SharedArScreenState extends State<SharedArScreen> {
           ),
         ],
       );
-    } else if (_round == _Round.finished) {
-      button = FilledButton.icon(
-        onPressed: () => _send({'type': 'newRound'}),
-        icon: const Icon(Icons.replay),
-        label: const Text('Play again'),
-      );
     }
     if (button == null) return const SizedBox.shrink();
     return Positioned(right: 12, bottom: 24, child: button);
+  }
+
+  bool _leavingToLobby = false;
+
+  /// Closes this screen; the lobby underneath tells the server we're back.
+  void _backToLobby() {
+    if (_leavingToLobby || !mounted) return;
+    _leavingToLobby = true;
+    Navigator.of(context).maybePop();
+  }
+
+  /// End-of-round leaderboard: who found whom and the Jimmies earned.
+  Widget _buildLeaderboard() {
+    final theme = Theme.of(context);
+    final mine = _results.where((r) => r.player == _myIndex).firstOrNull;
+    return Positioned.fill(
+      child: ColoredBox(
+        color: Colors.black.withValues(alpha: 0.6),
+        child: SafeArea(
+          child: Center(
+            child: Card(
+              margin: const EdgeInsets.all(20),
+              child: Padding(
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text('Leaderboard', style: theme.textTheme.headlineSmall),
+                    const SizedBox(height: 6),
+                    Text(_resultText, textAlign: TextAlign.center),
+                    const SizedBox(height: 16),
+                    for (var i = 0; i < _results.length; i++)
+                      _leaderboardRow(i + 1, _results[i]),
+                    if (_results.isEmpty) const Text('No results.'),
+                    const SizedBox(height: 16),
+                    if (mine != null)
+                      Text(
+                        mine.reward > 0
+                            ? 'You earned ${mine.reward} Jimmies!'
+                            : 'No Jimmies this time. Find someone next round!',
+                        style: theme.textTheme.titleMedium,
+                        textAlign: TextAlign.center,
+                      ),
+                    const SizedBox(height: 16),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.icon(
+                        onPressed: _backToLobby,
+                        icon: const Icon(Icons.meeting_room),
+                        label: const Text('Back to lobby'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _leaderboardRow(int rank, RoundResult result) {
+    final isMe = result.player == _myIndex;
+    final detail = result.spectated
+        ? 'spectated'
+        : 'found ${result.found}${result.winner ? ' · found everyone' : ''}';
+    return ListTile(
+      dense: true,
+      contentPadding: EdgeInsets.zero,
+      leading: CircleAvatar(
+        radius: 16,
+        child: Text(result.winner ? '🏆' : '$rank'),
+      ),
+      title: Text(
+        isMe ? '${result.name} (you)' : result.name,
+        style: TextStyle(fontWeight: isMe ? FontWeight.bold : null),
+      ),
+      subtitle: Text(detail),
+      trailing: Text(
+        '+${result.reward}',
+        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+      ),
+    );
   }
 
   @override
@@ -936,7 +1037,7 @@ class _SharedArScreenState extends State<SharedArScreen> {
         foregroundColor: Colors.white,
         actions: [
           if (!_isSpectator &&
-              (_round == _Round.setup || _round == _Round.finished) &&
+              _round == _Round.setup &&
               (_phase == _Phase.ready ||
                   _phase == _Phase.resolving ||
                   _phase == _Phase.hosting))
@@ -1038,6 +1139,7 @@ class _SharedArScreenState extends State<SharedArScreen> {
             ),
           if (_phase == _Phase.ready) _buildPlayerStatus(),
           if (_phase == _Phase.ready && !_isSpectator) _buildRoundButton(),
+          if (_round == _Round.finished) _buildLeaderboard(),
         ],
       ),
     );
