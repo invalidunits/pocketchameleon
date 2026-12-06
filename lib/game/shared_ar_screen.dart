@@ -17,6 +17,7 @@ import 'package:vector_math/vector_math_64.dart' as vm;
 
 import '../models/matchmaking/game_server.dart';
 import '../models/matchmaking/server_manager.dart';
+import 'hider_pose.dart';
 
 /// Shared AR scene for everyone in the active match, using ARCore Cloud Anchors
 /// (through ar_flutter_plugin_plus, on both Android and iOS).
@@ -31,11 +32,12 @@ import '../models/matchmaking/server_manager.dart';
 ///
 /// Server messages used (see Match.cs):
 ///   client -> server  {"type":"setCloudAnchor","id"}
-///   client -> server  {"type":"placeObject","x","y","z","yaw"}   (anchor-local)
+///   client -> server  {"type":"placeObject","x","y","z","qx","qy","qz","qw"}
+///                      (position and rotation, relative to the anchor)
 ///   client -> server  {"type":"getObjects"}
 ///   server -> client  {"type":"cloudAnchor","id"}       (objects are cleared)
 ///   server -> client  {"type":"objects","cloudAnchorId","objects":[...]}
-///   server -> client  {"type":"objectPlaced","player","x","y","z","yaw"}
+///   server -> client  {"type":"objectPlaced","player","x","y","z","qx","qy","qz","qw"}
 ///   server -> client  {"type":"objectRemoved","player"}
 ///
 /// Hide-and-seek round (see Round.cs). Once every player (at least
@@ -43,7 +45,7 @@ import '../models/matchmaking/server_manager.dart';
 /// a 1-minute searching phase:
 ///   client -> server  {"type":"synced","anchorId"}   we have the match's anchor
 ///   client -> server  {"type":"doneHiding"}          lock our object
-///   client -> server  {"type":"find","player"}       tapped that player's cube
+///   client -> server  {"type":"find","player"}       tapped that player's guy
 ///   client -> server  {"type":"newRound"}            after the round finished
 ///   client -> server  {"type":"getRound"}
 ///   server -> client  {"type":"round","phase","remainingMs","durationMs",
@@ -52,7 +54,7 @@ import '../models/matchmaking/server_manager.dart';
 ///   server -> client  {"type":"playerFound","seeker","player"}
 /// While hiding, the server only shows each player their own object; searching
 /// starts early when everyone is done hiding. While searching, tapping another
-/// player's cube finds them; the round ends the moment one player has found
+/// player's guy finds them; the round ends the moment one player has found
 /// everyone else.
 class SharedArScreen extends StatefulWidget {
   final GameServer server;
@@ -90,13 +92,12 @@ enum _Round { setup, hiding, searching, finished }
 
 class _SharedObject {
   final vm.Vector3 position; // anchor-local, metres
-  final double yaw;
-  const _SharedObject(this.position, this.yaw);
+  final vm.Quaternion rotation; // anchor-local
+  const _SharedObject(this.position, this.rotation);
 }
 
 class _SharedArScreenState extends State<SharedArScreen> {
-  /// Cubes are centred on their origin; lift them so they sit on the surface.
-  static const double _objectHalfHeight = 0.05;
+  /// Hiders are centred on their origin; lift them so they sit on the surface.
 
   /// How long hosted anchors live on Google's servers, in days. API-key /
   /// keyless auth allows 1; OAuth allows up to 365.
@@ -355,7 +356,7 @@ class _SharedArScreenState extends State<SharedArScreen> {
           if (_canHide) {
             await _placeObjectAt(hit);
           } else if (_round == _Round.hiding) {
-            _snack('Your cube is locked in. Wait for the others.');
+            _snack('Your guy is locked in. Wait for the others.');
           }
         case _Phase.starting:
         case _Phase.hosting:
@@ -378,18 +379,36 @@ class _SharedArScreenState extends State<SharedArScreen> {
       return;
     }
 
-    final local = vm.Matrix4.inverted(anchorPose).transformed3(
-      hit.worldTransform.getTranslation(),
-    );
+    final world = _hiderPose(hit, await session.getCameraPose());
+    final local = vm.Matrix4.inverted(anchorPose)..multiply(world);
+    final position = local.getTranslation();
+    final rotation = vm.Quaternion.fromRotation(local.getRotation())
+      ..normalize();
     // The server echoes objectPlaced back to us; we render it then, so every
     // device shows exactly what the server stored.
     _send({
       'type': 'placeObject',
-      'x': local.x,
-      'y': local.y,
-      'z': local.z,
-      'yaw': 0.0,
+      'x': position.x,
+      'y': position.y,
+      'z': position.z,
+      'qx': rotation.x,
+      'qy': rotation.y,
+      'qz': rotation.z,
+      'qw': rotation.w,
     });
+  }
+
+  /// Pose for our hider at [hit] (see [hiderPose]).
+  vm.Matrix4 _hiderPose(ARHitTestResult hit, vm.Matrix4? camera) {
+    // A plane hit's Y axis is the plane's normal; feature points have none.
+    final normal = hit.type == ARHitTestResultType.plane
+        ? hit.worldTransform.getColumn(1).xyz
+        : null;
+    return hiderPose(
+      point: hit.worldTransform.getTranslation(),
+      surfaceNormal: normal,
+      camera: camera,
+    );
   }
 
   /// Hosts a fresh anchor at the next tap, replacing the match's current one.
@@ -473,7 +492,7 @@ class _SharedArScreenState extends State<SharedArScreen> {
 
   bool get _isDoneHiding => _myIndex != null && _donePlayers.contains(_myIndex);
 
-  /// Players [seeker] has to find: everyone else who hid a cube.
+  /// Players [seeker] has to find: everyone else who hid their guy.
   Set<int> _hidersFor(int seeker) =>
       _sharedObjects.keys.where((p) => p != seeker).toSet();
 
@@ -485,7 +504,7 @@ class _SharedArScreenState extends State<SharedArScreen> {
         : '${_playerName(winner)} found everyone and wins!';
   }
 
-  /// Tapping a cube while searching finds that player.
+  /// Tapping a guy while searching finds that player.
   void _onNodeTap(List<String> names) {
     if (_isSpectator) return;
     for (final name in names) {
@@ -494,12 +513,12 @@ class _SharedArScreenState extends State<SharedArScreen> {
       final player = int.parse(match.group(1)!);
 
       if (_round == _Round.hiding && player == _myIndex) {
-        if (_canHide) _snack('Tap a surface to move your cube there.');
+        if (_canHide) _snack('Tap a surface to move your guy there.');
         return;
       }
       if (_round != _Round.searching) return;
       if (player == _myIndex) {
-        _snack('That\'s your own cube.');
+        _snack('That\'s your own guy.');
       } else if (_found[_myIndex]?.contains(player) ?? false) {
         _snack('You already found ${_playerName(player)}.');
       } else {
@@ -555,9 +574,9 @@ class _SharedArScreenState extends State<SharedArScreen> {
         case _Round.hiding:
           _snack(_isSpectator
               ? 'The players are hiding.'
-              : 'Hide! Tap a surface to place your cube somewhere sneaky.');
+              : 'Hide! Tap a surface to hide your guy somewhere sneaky.');
         case _Round.searching:
-          _snack('Time to search! Everyone\'s cube is now visible.');
+          _snack('Time to search! Everyone\'s guy is now visible.');
         case _Round.finished:
           _snack(_resultText);
         case _Round.setup:
@@ -600,9 +619,18 @@ class _SharedArScreenState extends State<SharedArScreen> {
     final y = (json['y'] as num?)?.toDouble();
     final z = (json['z'] as num?)?.toDouble();
     if (player == null || x == null || y == null || z == null) return;
-    final yaw = (json['yaw'] as num?)?.toDouble() ?? 0;
+    double part(String key, double fallback) =>
+        (json[key] as num?)?.toDouble() ?? fallback;
+    final rotation = vm.Quaternion(
+      part('qx', 0),
+      part('qy', 0),
+      part('qz', 0),
+      part('qw', 1),
+    );
+    if (rotation.length2 < 1e-6) rotation.setValues(0, 0, 0, 1);
+    rotation.normalize();
 
-    final object = _SharedObject(vm.Vector3(x, y, z), yaw);
+    final object = _SharedObject(vm.Vector3(x, y, z), rotation);
     _sharedObjects[player] = object;
     if (mounted) setState(() {});
     _renderObject(player, object);
@@ -614,8 +642,8 @@ class _SharedArScreenState extends State<SharedArScreen> {
 
   vm.Matrix4 _objectTransform(_SharedObject object) {
     return vm.Matrix4.compose(
-      object.position + vm.Vector3(0, _objectHalfHeight, 0),
-      vm.Quaternion.axisAngle(vm.Vector3(0, 1, 0), object.yaw),
+      object.position,
+      object.rotation,
       vm.Vector3.all(1),
     );
   }
@@ -634,7 +662,7 @@ class _SharedArScreenState extends State<SharedArScreen> {
 
     final node = ARNode(
       type: NodeType.localGLB,
-      uri: 'assets/models/player_${player % 4}.glb',
+      uri: HiderModel.uri,
       name: 'shared_obj_p$player',
       transformation: _objectTransform(object),
     );
@@ -698,17 +726,17 @@ class _SharedArScreenState extends State<SharedArScreen> {
         return 'Shared anchor ready. Hiding starts when every player has '
             'found it…';
       case _Round.hiding:
-        if (_isSpectator) return 'Players are hiding their cubes.';
+        if (_isSpectator) return 'Players are hiding their guys.';
         if (_isDoneHiding) return 'Hidden! Waiting for the others to finish…';
         return _sharedObjects.containsKey(_myIndex)
-            ? 'Tap again to move your cube, then press Done hiding.'
-            : 'Hide your cube: tap a surface to place it.';
+            ? 'Tap again to move your guy, then press Done hiding.'
+            : 'Hide your guy: tap a surface to place him.';
       case _Round.searching:
         if (_isSpectator) return 'Players are searching.';
         final left = _hidersFor(_myIndex!).difference(_found[_myIndex] ?? {});
         return left.isEmpty
-            ? 'Search! Tap a cube to find that player.'
-            : 'Search! Tap a cube to find that player. '
+            ? 'Search! Tap a guy to find that player.'
+            : 'Search! Tap a guy to find that player. '
                   '${left.length} left to find.';
       case _Round.finished:
         return _resultText;

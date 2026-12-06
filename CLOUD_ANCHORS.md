@@ -76,4 +76,4 @@ which is plenty for a match.
   `minifyEnabled` or `shrinkResources`, keep `com.google.android.gms.auth.**`,
   `com.google.android.gms.common.**` and `com.google.android.gms.tasks.**` in ProGuard.
 
-The model cubes in `assets/models/` come from `tool/generate_ar_models.py`.
+Every player hides `assets/models/guy.glb`. It faces along the surface normal with its back on the surface: upright on walls, lying on its back on floors (see `_hiderPose` in `lib/game/shared_ar_screen.dart`).

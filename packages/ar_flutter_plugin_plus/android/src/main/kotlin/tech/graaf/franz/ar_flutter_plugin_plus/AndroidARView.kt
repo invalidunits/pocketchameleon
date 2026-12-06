@@ -72,7 +72,7 @@ internal class AndroidARView(
         creationParams: Map<String?, Any?>?
 ) : PlatformView {
     companion object {
-        /** Patched: how close (metres) a tap ray must pass a node's origin to hit it. */
+        /** Patched: until a node's model has loaded, how close (metres) a tap must pass its origin. */
         private const val NODE_PICK_RADIUS = 0.1f
         private val cachedImageDatabaseBytes: MutableMap<String, ByteArray> = mutableMapOf()
     }
@@ -1042,9 +1042,10 @@ internal class AndroidARView(
     }
 
     /**
-     * Patched for PocketChameleon: the node whose origin lies closest to the
-     * ray through screen point (x, y), within [NODE_PICK_RADIUS] metres of
-     * the ray, nearest the camera first. Null if none.
+     * Patched for PocketChameleon: the node hit by the ray through screen point
+     * (x, y), nearest the camera first, or null. A node is hit when the ray
+     * passes through its model's bounding box (from [ModelRenderer]); a node
+     * whose model hasn't loaded yet is hit within [NODE_PICK_RADIUS] of its origin.
      */
     private fun pickNode(frame: Frame, x: Float, y: Float): String? {
         if (nodesByName.isEmpty()) return null
@@ -1065,36 +1066,101 @@ internal class AndroidARView(
 
         val ndcX = 2f * x / width - 1f
         val ndcY = 1f - 2f * y / height
-        fun unproject(ndcZ: Float): FloatArray {
+        fun transformPoint(m: FloatArray, p: FloatArray): FloatArray {
             val out = FloatArray(4)
-            Matrix.multiplyMV(out, 0, inverse, 0, floatArrayOf(ndcX, ndcY, ndcZ, 1f), 0)
-            return floatArrayOf(out[0] / out[3], out[1] / out[3], out[2] / out[3])
+            Matrix.multiplyMV(out, 0, m, 0, floatArrayOf(p[0], p[1], p[2], p[3]), 0)
+            return floatArrayOf(out[0] / out[3], out[1] / out[3], out[2] / out[3], 1f)
         }
-        val near = unproject(-1f)
-        val far = unproject(1f)
-        var dx = far[0] - near[0]
-        var dy = far[1] - near[1]
-        var dz = far[2] - near[2]
-        val length = Math.sqrt((dx * dx + dy * dy + dz * dz).toDouble()).toFloat()
-        if (length == 0f) return null
-        dx /= length; dy /= length; dz /= length
+        // Ray from the near plane (s = 0) to the far plane (s = 1), in world space.
+        val near = transformPoint(inverse, floatArrayOf(ndcX, ndcY, -1f, 1f))
+        val far = transformPoint(inverse, floatArrayOf(ndcX, ndcY, 1f, 1f))
 
         var best: String? = null
-        var bestT = Float.MAX_VALUE
+        var bestS = Float.MAX_VALUE
+        val modelMatrix = FloatArray(16)
+        val modelInverse = FloatArray(16)
         nodesByName.values.forEach { node ->
-            val pos = getNodeWorldPosition(node)
-            val ox = pos[0] - near[0]
-            val oy = pos[1] - near[1]
-            val oz = pos[2] - near[2]
-            val t = ox * dx + oy * dy + oz * dz
-            if (t < 0f) return@forEach
-            val distSq = ox * ox + oy * oy + oz * oz - t * t
-            if (distSq <= NODE_PICK_RADIUS * NODE_PICK_RADIUS && t < bestT) {
-                bestT = t
+            val bounds = modelRenderer.getModelBounds(node.name)
+            val s = if (bounds != null) {
+                nodeRenderMatrix(node, modelMatrix)
+                if (!Matrix.invertM(modelInverse, 0, modelMatrix, 0)) return@forEach
+                // Affine maps keep the near→far parameter, so s compares across nodes.
+                rayBoxParameter(
+                    transformPoint(modelInverse, near),
+                    transformPoint(modelInverse, far),
+                    bounds,
+                )
+            } else {
+                rayPointParameter(near, far, getNodeWorldPosition(node), NODE_PICK_RADIUS)
+            } ?: return@forEach
+            if (s < bestS) {
+                bestS = s
                 best = node.name
             }
         }
         return best
+    }
+
+    /** Where (0..1 along near→far) the segment enters the box [minXYZ, maxXYZ], or null. */
+    private fun rayBoxParameter(near: FloatArray, far: FloatArray, box: FloatArray): Float? {
+        var enter = 0f
+        var exit = 1f
+        for (k in 0 until 3) {
+            val d = far[k] - near[k]
+            val lo = box[k]
+            val hi = box[k + 3]
+            if (Math.abs(d) < 1e-9f) {
+                if (near[k] < lo || near[k] > hi) return null
+                continue
+            }
+            var t0 = (lo - near[k]) / d
+            var t1 = (hi - near[k]) / d
+            if (t0 > t1) { val t = t0; t0 = t1; t1 = t }
+            if (t0 > enter) enter = t0
+            if (t1 < exit) exit = t1
+            if (enter > exit) return null
+        }
+        return enter
+    }
+
+    /** Parameter (0..1 along near→far) of the closest approach to [point], if within [radius]. */
+    private fun rayPointParameter(near: FloatArray, far: FloatArray, point: FloatArray, radius: Float): Float? {
+        val dx = far[0] - near[0]; val dy = far[1] - near[1]; val dz = far[2] - near[2]
+        val lengthSq = dx * dx + dy * dy + dz * dz
+        if (lengthSq == 0f) return null
+        val ox = point[0] - near[0]; val oy = point[1] - near[1]; val oz = point[2] - near[2]
+        val s = (ox * dx + oy * dy + oz * dz) / lengthSq
+        if (s < 0f) return null
+        val cx = ox - s * dx; val cy = oy - s * dy; val cz = oz - s * dz
+        return if (cx * cx + cy * cy + cz * cz <= radius * radius) s else null
+    }
+
+    /** The matrix the model is rendered with: anchor × node × scale (see updateModelTransforms). */
+    private fun nodeRenderMatrix(node: SimpleNode, out: FloatArray) {
+        val nodeMatrix = FloatArray(16)
+        val anchorMatrix = FloatArray(16)
+        val modelMatrix = FloatArray(16)
+        matrixFromTransform(node.transformation, nodeMatrix)
+        val anchorName = node.anchorName
+        val anchor = anchorName?.let { anchorsByName[it] }
+        val fallback = anchorName?.let { anchorTransformsByName[it] }
+        when {
+            anchor != null && anchor.trackingState != TrackingState.STOPPED -> {
+                anchor.pose.toMatrix(anchorMatrix, 0)
+                Matrix.multiplyMM(modelMatrix, 0, anchorMatrix, 0, nodeMatrix, 0)
+            }
+            fallback != null -> Matrix.multiplyMM(modelMatrix, 0, fallback, 0, nodeMatrix, 0)
+            else -> System.arraycopy(nodeMatrix, 0, modelMatrix, 0, 16)
+        }
+        val scale = getModelScaleFactor(node.type)
+        if (scale != 1.0f) {
+            val scaleMatrix = FloatArray(16)
+            Matrix.setIdentityM(scaleMatrix, 0)
+            Matrix.scaleM(scaleMatrix, 0, scale, scale, scale)
+            Matrix.multiplyMM(out, 0, modelMatrix, 0, scaleMatrix, 0)
+        } else {
+            System.arraycopy(modelMatrix, 0, out, 0, 16)
+        }
     }
 
     private fun findNearestNode(hitPose: Pose): SimpleNode? {

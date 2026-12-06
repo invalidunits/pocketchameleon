@@ -53,6 +53,49 @@ internal class ModelRenderer {
     private val modelAssets: MutableMap<String, FilamentAsset> = mutableMapOf()
     private val pendingTransforms: MutableMap<String, FloatArray> = mutableMapOf()
 
+    // Patched for PocketChameleon: each model's bounds in its own (asset) space,
+    // as [minX, minY, minZ, maxX, maxY, maxZ], so taps can be tested against it
+    // from the GL thread.
+    private val modelBounds = java.util.concurrent.ConcurrentHashMap<String, FloatArray>()
+
+    fun getModelBounds(name: String): FloatArray? = modelBounds[name]
+
+    /** Union of every renderable's box, in the asset's root space. Call before the root is moved. */
+    private fun computeBounds(asset: FilamentAsset): FloatArray? {
+        val engine = engine ?: return null
+        val renderables = engine.renderableManager
+        val transforms = engine.transformManager
+        val min = floatArrayOf(Float.MAX_VALUE, Float.MAX_VALUE, Float.MAX_VALUE)
+        val max = floatArrayOf(-Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE)
+        val box = Box()
+        val world = FloatArray(16)
+        val corner = FloatArray(4)
+        val out = FloatArray(4)
+        var any = false
+        for (entity in asset.renderableEntities) {
+            val renderable = renderables.getInstance(entity)
+            if (renderable == 0) continue
+            renderables.getAxisAlignedBoundingBox(renderable, box)
+            val transform = transforms.getInstance(entity)
+            if (transform != 0) transforms.getWorldTransform(transform, world) else Matrix.setIdentityM(world, 0)
+            val c = box.center
+            val h = box.halfExtent
+            for (i in 0 until 8) {
+                corner[0] = c[0] + if (i and 1 == 0) -h[0] else h[0]
+                corner[1] = c[1] + if (i and 2 == 0) -h[1] else h[1]
+                corner[2] = c[2] + if (i and 4 == 0) -h[2] else h[2]
+                corner[3] = 1f
+                Matrix.multiplyMV(out, 0, world, 0, corner, 0)
+                for (k in 0 until 3) {
+                    if (out[k] < min[k]) min[k] = out[k]
+                    if (out[k] > max[k]) max[k] = out[k]
+                }
+            }
+            any = true
+        }
+        return if (any) floatArrayOf(min[0], min[1], min[2], max[0], max[1], max[2]) else null
+    }
+
     fun attachTextureView(textureView: TextureView) {
         if (this.textureView === textureView) return
         this.textureView = textureView
@@ -143,6 +186,7 @@ internal class ModelRenderer {
             resourceLoader.loadResources(asset)
             asset.releaseSourceData()
             scene.addEntities(asset.entities)
+            computeBounds(asset)?.let { modelBounds[name] = it }
             modelAssets[name] = asset
             pendingTransforms[name]?.let { transform ->
                 applyTransform(asset, transform)
@@ -178,6 +222,7 @@ internal class ModelRenderer {
             resourceLoader.evictResourceData()
             asset.releaseSourceData()
             scene.addEntities(asset.entities)
+            computeBounds(asset)?.let { modelBounds[name] = it }
             modelAssets[name] = asset
             pendingTransforms[name]?.let { transform ->
                 applyTransform(asset, transform)
@@ -197,6 +242,7 @@ internal class ModelRenderer {
     fun removeModel(name: String) {
         mainHandler.post {
             val scene = scene ?: return@post
+            modelBounds.remove(name)
             val asset = modelAssets.remove(name) ?: return@post
             scene.removeEntities(asset.entities)
             assetLoader?.destroyAsset(asset)
