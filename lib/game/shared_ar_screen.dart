@@ -44,16 +44,21 @@ import 'hider_pose.dart';
 /// minPlayers) has the anchor, the server starts a 1-minute hiding phase, then
 /// a 1-minute searching phase:
 ///   client -> server  {"type":"synced","anchorId"}   we have the match's anchor
-///   client -> server  {"type":"doneHiding"}          lock our object
+///   client -> server  {"type":"cancelSpot"}          drop our spot (not locked in)
+///   client -> server  {"type":"doneHiding"}          lock in our spot
 ///   client -> server  {"type":"find","player"}       tapped that player's guy
 ///   client -> server  {"type":"newRound"}            after the round finished
 ///   client -> server  {"type":"getRound"}
 ///   server -> client  {"type":"round","phase","remainingMs","durationMs",
-///                      "synced":[...],"doneHiding":[...],
-///                      "found":[{"seeker","players"}],"winner","minPlayers"}
+///                      "synced":[...],"doneHiding":[...],"spectating":[...],
+///                      "found":[{"seeker","players"}],"winner","endReason",
+///                      "minPlayers"}
 ///   server -> client  {"type":"playerFound","seeker","player"}
-/// While hiding, the server only shows each player their own object; searching
-/// starts early when everyone is done hiding. While searching, tapping another
+/// While hiding, the server only shows each player their own object. Tapping a
+/// surface picks a spot (shown with a ring); the player then locks it in or
+/// cancels it and picks another. Searching starts early once everyone is locked
+/// in. When hiding time runs out a picked spot locks in by itself, and a player
+/// with no spot spectates the rest of the round. While searching, tapping another
 /// player's guy finds them; the round ends the moment one player has found
 /// everyone else.
 class SharedArScreen extends StatefulWidget {
@@ -138,6 +143,15 @@ class _SharedArScreenState extends State<SharedArScreen> {
 
   /// Who each seeker has found this round.
   Map<int, Set<int>> _found = {};
+
+  /// Players sitting this round out because they had no spot when hiding ended.
+  Set<int> _spectating = {};
+
+  /// Why the round finished ("found", "time", "notEnoughHiders").
+  String? _endReason;
+
+  /// Ring around our spot until we lock it in.
+  ARNode? _markerNode;
 
   /// The player who found everyone, once the round is over that way.
   int? _winner;
@@ -264,7 +278,9 @@ class _SharedArScreenState extends State<SharedArScreen> {
     _hostTimer?.cancel();
     _hostTimer = Timer(_hostTimeout, () {
       if (_phase != _Phase.hosting || !identical(_anchor, anchor)) return;
-      _snack('Saving the anchor took too long. Move around the spot, then tap it again.');
+      _snack(
+        'Saving the anchor took too long. Move around the spot, then tap it again.',
+      );
       _abandonHosting();
     });
 
@@ -334,6 +350,7 @@ class _SharedArScreenState extends State<SharedArScreen> {
     if (anchor != null) _anchors?.removeAnchor(anchor);
     _anchor = null;
     _nodes.clear();
+    _markerNode = null; // went with the anchor
   }
 
   // ---------------------------------------------------------------------------
@@ -353,8 +370,10 @@ class _SharedArScreenState extends State<SharedArScreen> {
         case _Phase.needHost:
           await _hostAnchorAt(hit);
         case _Phase.ready:
-          if (_canHide) {
+          if (_canHide && !_hasSpot) {
             await _placeObjectAt(hit);
+          } else if (_canHide) {
+            _snack('Lock in this spot, or cancel to pick another.');
           } else if (_round == _Round.hiding) {
             _snack('Your guy is locked in. Wait for the others.');
           }
@@ -484,6 +503,7 @@ class _SharedArScreenState extends State<SharedArScreen> {
     final node = _nodes.remove(player);
     if (node != null) _objects?.removeNode(node);
     if (mounted) setState(() {});
+    _updateMarker();
   }
 
   // ---------------------------------------------------------------------------
@@ -492,12 +512,22 @@ class _SharedArScreenState extends State<SharedArScreen> {
 
   bool get _isDoneHiding => _myIndex != null && _donePlayers.contains(_myIndex);
 
+  /// We have picked a spot this round (locked in or not).
+  bool get _hasSpot => _myIndex != null && _sharedObjects.containsKey(_myIndex);
+
+  /// We had no spot when hiding ended, so we sit this round out.
+  bool get _isRoundSpectator =>
+      _myIndex != null && _spectating.contains(_myIndex);
+
   /// Players [seeker] has to find: everyone else who hid their guy.
   Set<int> _hidersFor(int seeker) =>
       _sharedObjects.keys.where((p) => p != seeker).toSet();
 
   String get _resultText {
     final winner = _winner;
+    if (_endReason == 'notEnoughHiders') {
+      return 'Not enough players hid, so the round is over.';
+    }
     if (winner == null) return 'Time\'s up! Nobody found everyone.';
     return winner == _myIndex
         ? 'You found everyone. You win!'
@@ -508,16 +538,22 @@ class _SharedArScreenState extends State<SharedArScreen> {
   void _onNodeTap(List<String> names) {
     if (_isSpectator) return;
     for (final name in names) {
+      if (name == _markerName && _canHide) {
+        _snack('Lock in this spot, or cancel to pick another.');
+        return;
+      }
       final match = RegExp(r'^shared_obj_p(\d+)$').firstMatch(name);
       if (match == null) continue;
       final player = int.parse(match.group(1)!);
 
       if (_round == _Round.hiding && player == _myIndex) {
-        if (_canHide) _snack('Tap a surface to move your guy there.');
+        if (_canHide) _snack('Lock in this spot, or cancel to pick another.');
         return;
       }
       if (_round != _Round.searching) return;
-      if (player == _myIndex) {
+      if (_isRoundSpectator) {
+        _snack('You didn\'t hide in time, so you\'re spectating this round.');
+      } else if (player == _myIndex) {
         _snack('That\'s your own guy.');
       } else if (_found[_myIndex]?.contains(player) ?? false) {
         _snack('You already found ${_playerName(player)}.');
@@ -556,6 +592,8 @@ class _SharedArScreenState extends State<SharedArScreen> {
             (entry['seeker'] as num).toInt(): indices(entry['players']),
       };
       _winner = (json['winner'] as num?)?.toInt();
+      _endReason = json['endReason'] as String?;
+      _spectating = indices(json['spectating']);
       _minPlayers = (json['minPlayers'] as num?)?.toInt() ?? _minPlayers;
       _roundEndsAt = timed
           ? DateTime.now().add(Duration(milliseconds: remainingMs))
@@ -572,9 +610,11 @@ class _SharedArScreenState extends State<SharedArScreen> {
     if (round != previous) {
       switch (round) {
         case _Round.hiding:
-          _snack(_isSpectator
-              ? 'The players are hiding.'
-              : 'Hide! Tap a surface to hide your guy somewhere sneaky.');
+          _snack(
+            _isSpectator
+                ? 'The players are hiding.'
+                : 'Hide! Tap a surface to pick a sneaky spot for your guy.',
+          );
         case _Round.searching:
           _snack('Time to search! Everyone\'s guy is now visible.');
         case _Round.finished:
@@ -588,6 +628,7 @@ class _SharedArScreenState extends State<SharedArScreen> {
       _reportedSyncedId = null;
     }
     _reportSynced();
+    _updateMarker(); // locking in or the phase ending hides it
   }
 
   /// Tells the server once our device has the match's current anchor.
@@ -599,9 +640,15 @@ class _SharedArScreenState extends State<SharedArScreen> {
     _send({'type': 'synced', 'anchorId': id});
   }
 
-  void _doneHiding() {
-    if (!_canHide || !_sharedObjects.containsKey(_myIndex)) return;
+  void _lockIn() {
+    if (!_canHide || !_hasSpot) return;
     _send({'type': 'doneHiding'});
+  }
+
+  /// Drops our spot; the server echoes objectRemoved, which removes our guy.
+  void _cancelSpot() {
+    if (!_canHide || !_hasSpot) return;
+    _send({'type': 'cancelSpot'});
   }
 
   String get _countdown {
@@ -634,6 +681,7 @@ class _SharedArScreenState extends State<SharedArScreen> {
     _sharedObjects[player] = object;
     if (mounted) setState(() {});
     _renderObject(player, object);
+    _updateMarker();
   }
 
   // ---------------------------------------------------------------------------
@@ -675,6 +723,47 @@ class _SharedArScreenState extends State<SharedArScreen> {
     for (final entry in _sharedObjects.entries) {
       _renderObject(entry.key, entry.value);
     }
+    _updateMarker();
+  }
+
+  static const String _markerName = 'spot_marker';
+
+  /// Shows the ring around our spot while it isn't locked in, and hides it
+  /// otherwise. Only we ever see it.
+  Future<void> _updateMarker() async {
+    final mine = _myIndex == null ? null : _sharedObjects[_myIndex];
+    final anchor = _anchor;
+    final objects = _objects;
+    final show =
+        _canHide &&
+        mine != null &&
+        _phase == _Phase.ready &&
+        anchor != null &&
+        objects != null;
+
+    final existing = _markerNode;
+    if (!show) {
+      if (existing != null) {
+        _markerNode = null;
+        objects?.removeNode(existing);
+      }
+      return;
+    }
+
+    final transform = _objectTransform(mine)..multiply(HiderModel.markerOffset);
+    if (existing != null) {
+      existing.transform = transform;
+      return;
+    }
+    final node = ARNode(
+      type: NodeType.localGLB,
+      uri: HiderModel.markerUri,
+      name: _markerName,
+      transformation: transform,
+    );
+    _markerNode = node;
+    final added = await objects.addNode(node, planeAnchor: anchor) ?? false;
+    if (!added && identical(_markerNode, node)) _markerNode = null;
   }
 
   // ---------------------------------------------------------------------------
@@ -727,12 +816,18 @@ class _SharedArScreenState extends State<SharedArScreen> {
             'found it…';
       case _Round.hiding:
         if (_isSpectator) return 'Players are hiding their guys.';
-        if (_isDoneHiding) return 'Hidden! Waiting for the others to finish…';
-        return _sharedObjects.containsKey(_myIndex)
-            ? 'Tap again to move your guy, then press Done hiding.'
-            : 'Hide your guy: tap a surface to place him.';
+        if (_isDoneHiding) return 'Locked in! Waiting for the others…';
+        return _hasSpot
+            ? 'Lock in this spot, or cancel to pick another. If time runs '
+                  'out, it locks in by itself.'
+            : 'Tap a surface to pick where your guy hides. No spot by the '
+                  'time hiding ends means spectating this round.';
       case _Round.searching:
         if (_isSpectator) return 'Players are searching.';
+        if (_isRoundSpectator) {
+          return 'You didn\'t pick a spot in time, so you\'re spectating '
+              'this round.';
+        }
         final left = _hidersFor(_myIndex!).difference(_found[_myIndex] ?? {});
         return left.isEmpty
             ? 'Search! Tap a guy to find that player.'
@@ -763,9 +858,10 @@ class _SharedArScreenState extends State<SharedArScreen> {
         case _Round.setup:
           return _syncedPlayers.contains(index) ? 'ready' : 'finding anchor…';
         case _Round.hiding:
-          return _donePlayers.contains(index) ? 'hidden' : 'hiding…';
+          return _donePlayers.contains(index) ? 'locked in' : 'hiding…';
         case _Round.searching:
         case _Round.finished:
+          if (_spectating.contains(index)) return 'spectating';
           final found = _found[index]?.length ?? 0;
           final total = _hidersFor(index).length;
           final crown = _winner == index ? '  🏆' : '';
@@ -798,15 +894,27 @@ class _SharedArScreenState extends State<SharedArScreen> {
     );
   }
 
-  /// "Done hiding" while hiding, "Play again" once the round is over.
+  /// "Lock in" / "Cancel" once we've picked a spot, "Play again" once the
+  /// round is over.
   Widget _buildRoundButton() {
     Widget? button;
-    if (_canHide) {
-      final placedMine = _sharedObjects.containsKey(_myIndex);
-      button = FilledButton.icon(
-        onPressed: placedMine ? _doneHiding : null,
-        icon: const Icon(Icons.check),
-        label: const Text('Done hiding'),
+    if (_canHide && _hasSpot) {
+      button = Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          FilledButton.icon(
+            onPressed: _lockIn,
+            icon: const Icon(Icons.lock),
+            label: const Text('Lock in'),
+          ),
+          const SizedBox(height: 8),
+          FilledButton.tonalIcon(
+            onPressed: _cancelSpot,
+            icon: const Icon(Icons.close),
+            label: const Text('Cancel'),
+          ),
+        ],
       );
     } else if (_round == _Round.finished) {
       button = FilledButton.icon(
@@ -907,10 +1015,11 @@ class _SharedArScreenState extends State<SharedArScreen> {
                       vertical: 8,
                     ),
                     decoration: BoxDecoration(
-                      color: (_round == _Round.hiding
-                              ? const Color(0xFF276B50)
-                              : const Color(0xFFB4532A))
-                          .withValues(alpha: 0.9),
+                      color:
+                          (_round == _Round.hiding
+                                  ? const Color(0xFF276B50)
+                                  : const Color(0xFFB4532A))
+                              .withValues(alpha: 0.9),
                       borderRadius: BorderRadius.circular(20),
                     ),
                     child: Text(

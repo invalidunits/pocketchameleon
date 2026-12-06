@@ -10,6 +10,15 @@ class HiderModel {
 
   /// Half his height, so the tapped point ends up at his middle.
   static const double halfHeight = 0.217;
+
+  /// Ring shown around a spot that isn't locked in yet
+  /// (from tool/generate_spot_marker.py). It lies in its YZ plane.
+  static const String markerUri = 'assets/models/spot_marker.glb';
+
+  /// Where the ring goes in the hider's own space: on the surface just behind
+  /// his back, around his middle (lifted 5 mm so it doesn't flicker).
+  static vm.Matrix4 get markerOffset =>
+      vm.Matrix4.translationValues(-backDepth + 0.005, halfHeight, 0);
 }
 
 /// World pose for a hider placed at [point]: facing along the surface normal
