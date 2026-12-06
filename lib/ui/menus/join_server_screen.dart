@@ -1,6 +1,9 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../../constants.dart';
 
 import '../../models/matchmaking/game_server.dart';
 import '../../models/matchmaking/server_manager.dart';
@@ -134,6 +137,12 @@ class _JoinServerScreenState extends State<JoinServerScreen> {
 
     if (code.isEmpty) {
       _showMessage('Please enter a match code.');
+      return;
+    }
+    if (code.length != Constants.matchCodeLength) {
+      _showMessage(
+        'Match codes are ${Constants.matchCodeLength} characters long.',
+      );
       return;
     }
 
@@ -359,8 +368,18 @@ class _JoinServerScreenState extends State<JoinServerScreen> {
                   child: TextField(
                     controller: _codeController,
                     autocorrect: false,
+                    enableSuggestions: false,
+                    textCapitalization: TextCapitalization.characters,
+                    maxLength: Constants.matchCodeLength,
+                    inputFormatters: [_MatchCodeFormatter()],
+                    style: const TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.bold,
+                      letterSpacing: 4,
+                    ),
                     decoration: const InputDecoration(
-                      hintText: 'Paste match code',
+                      hintText: 'ABC234',
+                      counterText: '',
                       border: OutlineInputBorder(),
                     ),
                     onSubmitted: (_) => joinWithCode(),
@@ -397,6 +416,26 @@ class _JoinServerScreenState extends State<JoinServerScreen> {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// Keeps the code field to upper-case match-code characters, so pasting
+/// "k7m2-qx" gives "K7M2QX". Characters codes never contain are dropped.
+class _MatchCodeFormatter extends TextInputFormatter {
+  @override
+  TextEditingValue formatEditUpdate(
+    TextEditingValue oldValue,
+    TextEditingValue newValue,
+  ) {
+    final text = Constants.normalizeMatchCode(newValue.text)
+        .split('')
+        .where(Constants.matchCodeAlphabet.contains)
+        .take(Constants.matchCodeLength)
+        .join();
+    return TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
     );
   }
 }

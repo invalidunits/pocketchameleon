@@ -3,7 +3,7 @@ import '../../server.dart';
 
 /// Client-side view of a match hosted on the PocketChameleon server.
 class GameServer {
-  /// Match GUID assigned by the server. Doubles as the join code.
+  /// Match id assigned by the server: the 6-character join code.
   final String id;
 
   /// Display name. The server doesn't store names, so this is local only.
@@ -30,9 +30,9 @@ class GameServer {
       GameServer(id: status.id, status: status);
 
   static String defaultName(String id) =>
-      'Match ${id.split('-').first.toUpperCase()}';
+      'Match ${id.toUpperCase()}';
 
-  /// Code other players enter to join (the full match id).
+  /// Code other players enter to join (the match id).
   String get code => id;
 
   int get connectedPlayers => status?.connectedPlayers ?? 0;

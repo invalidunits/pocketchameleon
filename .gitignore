@@ -46,3 +46,7 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+# ARCore Cloud Anchor service-account key (secret, see CLOUD_ANCHORS.md)
+ios/cloudAnchorKey.json
+ios/Runner/cloudAnchorKey.json

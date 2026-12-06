@@ -41,6 +41,8 @@
 	</dict>
 	<key>NSCameraUsageDescription</key>
 	<string>This app requires camera access for AR features</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>The AR plugin can use your location to find nearby shared anchors.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

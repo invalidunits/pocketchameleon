@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../../models/matchmaking/game_server.dart';
 import '../../models/matchmaking/server_manager.dart';
 import '../../server.dart';
+import '../../game/shared_ar_screen.dart';
 import '../components/app_drawer.dart';
 
 class LobbyScreen extends StatefulWidget {
@@ -276,9 +277,9 @@ class _LobbyScreenState extends State<LobbyScreen> {
                   subtitle: SelectableText(
                     server.code,
                     style: const TextStyle(
-                      fontSize: 14,
+                      fontSize: 22,
                       fontWeight: FontWeight.bold,
-                      letterSpacing: 1,
+                      letterSpacing: 4,
                     ),
                   ),
                   trailing: IconButton(
@@ -326,6 +327,30 @@ class _LobbyScreenState extends State<LobbyScreen> {
                   children: _buildPlayerTiles(),
                 ),
               ),
+              SizedBox(
+                width: double.infinity,
+                height: 55,
+                child: ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF276B50),
+                    foregroundColor: Colors.white,
+                  ),
+                  icon: const Icon(Icons.view_in_ar),
+                  label: const Text('OPEN SHARED AR'),
+                  onPressed: _leaving
+                      ? null
+                      : () => Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => SharedArScreen(
+                              server: server,
+                              serverManager: widget.serverManager,
+                            ),
+                          ),
+                        ),
+                ),
+              ),
+              const SizedBox(height: 12),
               SizedBox(
                 width: double.infinity,
                 height: 55,

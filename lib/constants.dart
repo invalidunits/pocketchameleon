@@ -3,6 +3,16 @@ class Constants {
   static const int serverCodeLength = 6;
   static const int maxServerNameLength = 24;
   static const int maxPlayerNameLength = 24;
+
+  /// Match join codes, e.g. "K7M2QX". Keep in sync with MatchCode.cs on the server.
+  static const int matchCodeLength = 6;
+
+  /// Characters a match code can contain (no look-alikes such as 0/O or 1/I/L).
+  static const String matchCodeAlphabet = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+
+  /// Upper-cases a typed code and drops spaces and dashes.
+  static String normalizeMatchCode(String input) =>
+      input.toUpperCase().replaceAll(RegExp(r'[\s-]'), '');
   static const int randomNameNumberMin = 10;
   static const int randomNameNumberMax = 99;
 
