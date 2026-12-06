@@ -18,6 +18,7 @@ import 'package:vector_math/vector_math_64.dart' as vm;
 import '../models/matchmaking/game_server.dart';
 import '../models/matchmaking/round_info.dart';
 import '../models/matchmaking/server_manager.dart';
+import '../models/name_colors.dart';
 import 'hider_pose.dart';
 
 /// Shared AR scene for everyone in the active match, using ARCore Cloud Anchors
@@ -868,6 +869,17 @@ class _SharedArScreenState extends State<SharedArScreen> {
     return 'Player ${index + 1}';
   }
 
+  /// Username colour of the player in [index]'s slot (null = default).
+  Color? _playerColor(int index) {
+    if (index == _myIndex) {
+      return NameColors.of(widget.serverManager.selectedNameColor);
+    }
+    for (final p in widget.server.status?.players ?? const []) {
+      if (p.index == index) return NameColors.of(p.color);
+    }
+    return null;
+  }
+
   /// Who has the anchor (setup), who is done hiding (hiding), or how many
   /// players each has found (searching / finished).
   Widget _buildPlayerStatus() {
@@ -907,8 +919,19 @@ class _SharedArScreenState extends State<SharedArScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               for (final p in players)
-                Text(
-                  '${_playerName(p.index)}: ${status(p.index)}',
+                Text.rich(
+                  TextSpan(
+                    children: [
+                      TextSpan(
+                        text: _playerName(p.index),
+                        style: TextStyle(
+                          color: _playerColor(p.index) ?? Colors.white,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      TextSpan(text: ': ${status(p.index)}'),
+                    ],
+                  ),
                   style: const TextStyle(color: Colors.white),
                 ),
             ],
@@ -1018,7 +1041,10 @@ class _SharedArScreenState extends State<SharedArScreen> {
       ),
       title: Text(
         isMe ? '${result.name} (you)' : result.name,
-        style: TextStyle(fontWeight: isMe ? FontWeight.bold : null),
+        style: TextStyle(
+          fontWeight: isMe ? FontWeight.bold : FontWeight.w600,
+          color: NameColors.of(result.color),
+        ),
       ),
       subtitle: Text(detail),
       trailing: Text(

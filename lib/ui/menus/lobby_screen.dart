@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../../models/matchmaking/game_server.dart';
 import '../../models/matchmaking/server_manager.dart';
+import '../../models/name_colors.dart';
 import '../../server.dart';
 import '../../game/shared_ar_screen.dart';
 import '../components/app_drawer.dart';
@@ -275,6 +276,13 @@ class _LobbyScreenState extends State<LobbyScreen> {
           ),
           title: Text(
             isMe ? '${me.name} (you)' : player!.name,
+            style: TextStyle(
+              fontWeight: FontWeight.w600,
+              // Our own pick shows at once; others' come from the server.
+              color: NameColors.of(
+                isMe ? widget.serverManager.selectedNameColor : player!.color,
+              ),
+            ),
           ),
           trailing: Text(
             'P${slot + 1}',
@@ -416,8 +424,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
                     ),
                   ),
                   Text(
-                    '${server.isSpectating ? server.connectedPlayers : (server.connectedPlayers < 1 ? 1 : server.connectedPlayers)}'
-                    '/${server.maxPlayers}',
+                    '${server.connectedPlayers}/${server.maxPlayers}',
                   ),
                 ],
               ),

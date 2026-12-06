@@ -102,6 +102,7 @@ class ServerManager extends ChangeNotifier {
     }
 
     selectedNameColor = color;
+    _sendNameColor();
     notifyListeners();
     return true;
   }
@@ -190,7 +191,7 @@ class ServerManager extends ChangeNotifier {
   /// Creates a new match on the server and joins it as a player.
   Future<GameServer> createServer({String? name}) async {
     _ensureNotInMatch();
-    final id = await client.createMatch();
+    final id = await client.createMatch(name: name);
     final server = GameServer(id: id, name: name, createdByMe: true);
     return _join(server, spectate: false);
   }
@@ -283,6 +284,7 @@ class ServerManager extends ChangeNotifier {
     });
 
     _sendName();
+    _sendNameColor();
     connection.send({'type': 'getRound'});
     notifyListeners();
 
@@ -302,6 +304,15 @@ class ServerManager extends ChangeNotifier {
     if (server == null || server.isSpectating) return;
     if (connection == null || connection.isClosed) return;
     connection.send({'type': 'setName', 'name': currentPlayer.name});
+  }
+
+  /// Tells the server our username colour so the others see it too.
+  void _sendNameColor() {
+    final server = _activeServer;
+    final connection = _connection;
+    if (server == null || server.isSpectating) return;
+    if (connection == null || connection.isClosed) return;
+    connection.send({'type': 'setNameColor', 'color': selectedNameColor});
   }
 
   void _applyLobby(GameServer server, Map<String, dynamic> message) {

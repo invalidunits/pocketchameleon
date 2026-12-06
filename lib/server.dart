@@ -35,13 +35,21 @@ class MatchPlayer {
   final int index;
   final String name;
 
-  const MatchPlayer({required this.index, required this.name});
+  /// Username colour the player picked ("Default" or a NameColors name).
+  final String color;
+
+  const MatchPlayer({
+    required this.index,
+    required this.name,
+    this.color = 'Default',
+  });
 
   factory MatchPlayer.fromJson(Map<String, dynamic> json) {
     final index = (json['index'] as num?)?.toInt() ?? 0;
     return MatchPlayer(
       index: index,
       name: json['name'] as String? ?? 'Player ${index + 1}',
+      color: json['color'] as String? ?? 'Default',
     );
   }
 }
@@ -49,6 +57,9 @@ class MatchPlayer {
 /// Response of `GET /match/{id}/status`, also built from `lobby` websocket messages.
 class MatchStatus {
   final String id;
+
+  /// Match name set by its creator (null from servers that don't send one).
+  final String? name;
   final MatchState state;
   final int connectedPlayers;
   final int spectators;
@@ -59,6 +70,7 @@ class MatchStatus {
 
   const MatchStatus({
     required this.id,
+    this.name,
     required this.state,
     required this.connectedPlayers,
     required this.spectators,
@@ -79,6 +91,7 @@ class MatchStatus {
   factory MatchStatus.fromJson(Map<String, dynamic> json) {
     return MatchStatus(
       id: json['id'] as String,
+      name: json['name'] as String?,
       state: _parseMatchState(json['state']),
       connectedPlayers: (json['connectedPlayers'] as num?)?.toInt() ?? 0,
       spectators: (json['spectators'] as num?)?.toInt() ?? 0,
@@ -100,6 +113,7 @@ class MatchStatus {
     final max = (json['maxPlayers'] as num?)?.toInt() ?? 0;
     return MatchStatus(
       id: json['matchId'] as String,
+      name: json['name'] as String? ?? previous?.name,
       state: state,
       connectedPlayers: connected,
       spectators: (json['spectators'] as num?)?.toInt() ?? 0,
@@ -286,10 +300,19 @@ class MatchServerClient {
   }
 
   /// `POST /match`
-  Future<String> createMatch() {
+  /// `POST /match`: creates a match called [name] (the server picks
+  /// "Match CODE" if it's empty) and returns its code.
+  Future<String> createMatch({String? name}) {
     return _guard('Creating match', () async {
+      var uri = _uri('/match');
+      final trimmed = name?.trim() ?? '';
+      if (trimmed.isNotEmpty) {
+        uri = uri.replace(
+          queryParameters: {...uri.queryParameters, 'name': trimmed},
+        );
+      }
       final response = await _http
-          .post(_uri('/match'), headers: await _authHeaders())
+          .post(uri, headers: await _authHeaders())
           .timeout(_requestTimeout);
       if (response.statusCode != 200) _fail('Creating match', response);
       return _decode(response) as String;

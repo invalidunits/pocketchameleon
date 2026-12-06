@@ -6,8 +6,15 @@ class GameServer {
   /// Match id assigned by the server: the 6-character join code.
   final String id;
 
-  /// Display name. The server doesn't store names, so this is local only.
-  String name;
+  /// Name we gave the match when creating it, until the server reports one.
+  final String? _localName;
+
+  /// Display name, as stored on the server so every player sees the same one.
+  String get name {
+    final synced = status?.name?.trim();
+    if (synced != null && synced.isNotEmpty) return synced;
+    return _localName ?? defaultName(id);
+  }
 
   /// Latest status from `GET /match/{id}/status`.
   MatchStatus? status;
@@ -24,13 +31,12 @@ class GameServer {
     this.status,
     this.playerIndex,
     this.createdByMe = false,
-  }) : name = name == null || name.trim().isEmpty ? defaultName(id) : name.trim();
+  }) : _localName = name == null || name.trim().isEmpty ? null : name.trim();
 
   factory GameServer.fromStatus(MatchStatus status) =>
       GameServer(id: status.id, status: status);
 
-  static String defaultName(String id) =>
-      'Match ${id.toUpperCase()}';
+  static String defaultName(String id) => 'Match ${id.toUpperCase()}';
 
   /// Code other players enter to join (the match id).
   String get code => id;

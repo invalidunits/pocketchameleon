@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../models/matchmaking/server_manager.dart';
+import '../../models/name_colors.dart';
 import '../components/app_drawer.dart';
 import 'main_menu.dart';
 
@@ -24,14 +25,7 @@ class ShopScreen extends StatelessWidget {
     required this.onSignOut,
   });
 
-  static const Map<String, Color> nameColors = {
-    'Red': Colors.red,
-    'Blue': Colors.blue,
-    'Yellow': Colors.yellow,
-    'Orange': Colors.orange,
-    'Green': Colors.green,
-    'Purple': Colors.purple,
-  };
+  static const Map<String, Color> nameColors = NameColors.palette;
 
   String _formatDuration(Duration duration) {
     final hours = duration.inHours;

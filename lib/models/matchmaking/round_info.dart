@@ -2,6 +2,9 @@
 class RoundResult {
   final int player;
   final String name;
+
+  /// Username colour ("Default" or a NameColors name).
+  final String color;
   final int found;
 
   /// Jimmies earned this round.
@@ -14,6 +17,7 @@ class RoundResult {
   const RoundResult({
     required this.player,
     required this.name,
+    this.color = 'Default',
     required this.found,
     required this.reward,
     required this.winner,
@@ -27,6 +31,7 @@ class RoundResult {
     return RoundResult(
       player: player,
       name: json['name'] as String? ?? 'Player ${player + 1}',
+      color: json['color'] as String? ?? 'Default',
       found: (json['found'] as num?)?.toInt() ?? 0,
       reward: (json['reward'] as num?)?.toInt() ?? 0,
       winner: json['winner'] as bool? ?? false,

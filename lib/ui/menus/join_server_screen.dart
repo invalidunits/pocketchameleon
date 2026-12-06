@@ -47,14 +47,24 @@ class _JoinServerScreenState extends State<JoinServerScreen> {
 
   bool get _busy => _joining || _quickMatchCancel != null;
 
+  /// Keeps names and player counts in the list current.
+  Timer? _pollTimer;
+
   @override
   void initState() {
     super.initState();
     _refresh();
+    _pollTimer = Timer.periodic(
+      const Duration(seconds: 5),
+      (_) => _refresh(silent: true),
+    );
   }
 
-  Future<void> _refresh() async {
-    if (mounted) {
+  /// Reloads the match list; [silent] skips the spinner and keeps the old
+  /// list if the request fails.
+  Future<void> _refresh({bool silent = false}) async {
+    if (silent && (_loading || _busy)) return;
+    if (!silent && mounted) {
       setState(() {
         _loading = true;
         _loadError = null;
@@ -71,7 +81,7 @@ class _JoinServerScreenState extends State<JoinServerScreen> {
         _loading = false;
       });
     } on ServerException catch (e) {
-      if (!mounted) return;
+      if (!mounted || silent) return;
 
       setState(() {
         _loadError = e.message;
@@ -209,6 +219,7 @@ class _JoinServerScreenState extends State<JoinServerScreen> {
 
   @override
   void dispose() {
+    _pollTimer?.cancel();
     cancelQuickMatch();
     _codeController.dispose();
     super.dispose();
