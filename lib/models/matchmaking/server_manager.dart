@@ -144,10 +144,10 @@ class ServerManager extends ChangeNotifier {
     return statuses.map(GameServer.fromStatus).toList();
   }
 
-  /// Looks up a match by its id/code. Returns null if it doesn't exist.
+  /// Looks up a match by its code. Returns null if it doesn't exist.
   Future<GameServer?> findServer(String code) async {
-    final id = code.trim();
-    if (id.isEmpty) return null;
+    final id = Constants.normalizeMatchCode(code);
+    if (id.length != Constants.matchCodeLength) return null;
     final status = await client.getMatchStatus(id);
     return status == null ? null : GameServer.fromStatus(status);
   }

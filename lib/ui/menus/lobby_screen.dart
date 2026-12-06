@@ -277,9 +277,9 @@ class _LobbyScreenState extends State<LobbyScreen> {
                   subtitle: SelectableText(
                     server.code,
                     style: const TextStyle(
-                      fontSize: 14,
+                      fontSize: 22,
                       fontWeight: FontWeight.bold,
-                      letterSpacing: 1,
+                      letterSpacing: 4,
                     ),
                   ),
                   trailing: IconButton(
