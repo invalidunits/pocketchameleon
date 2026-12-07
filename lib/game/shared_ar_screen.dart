@@ -513,6 +513,8 @@ class _SharedArScreenState extends State<SharedArScreen> {
             _snack('Lock in this spot, or cancel to pick another.');
           } else if (_round == _Round.hiding) {
             _snack('Your guy is locked in. Wait for the others.');
+          } else if (_round == _Round.searching) {
+            await _findNear(hit);
           }
         case _Phase.starting:
         case _Phase.hosting:
@@ -691,17 +693,56 @@ class _SharedArScreenState extends State<SharedArScreen> {
         return;
       }
       if (_round != _Round.searching) return;
-      if (_isRoundSpectator) {
-        _snack('You didn\'t hide in time, so you\'re spectating this round.');
-      } else if (player == _myIndex) {
-        _snack('That\'s your own guy.');
-      } else if (_found[_myIndex]?.contains(player) ?? false) {
-        _snack('You already found ${_playerName(player)}.');
-      } else {
-        _send({'type': 'find', 'player': player});
-      }
+      _tryFind(player);
       return;
     }
+  }
+
+  void _tryFind(int player) {
+    if (_isRoundSpectator) {
+      _snack('You didn\'t hide in time, so you\'re spectating this round.');
+    } else if (player == _myIndex) {
+      _snack('That\'s your own guy.');
+    } else if (_found[_myIndex]?.contains(player) ?? false) {
+      _snack('You already found ${_playerName(player)}.');
+    } else {
+      _send({'type': 'find', 'player': player});
+    }
+  }
+
+  /// A search tap that missed every model (it landed on a surface instead):
+  /// still finds the hider nearest the tap, if he is within
+  /// [findToleranceDegrees] of it as seen from the camera. The guys are tiny,
+  /// so hitting the model exactly is too fiddly.
+  Future<void> _findNear(ARHitTestResult hit) async {
+    final me = _myIndex;
+    final anchor = _anchor;
+    final session = _session;
+    if (me == null || anchor == null || session == null) return;
+    if (_isRoundSpectator) {
+      _snack('You didn\'t hide in time, so you\'re spectating this round.');
+      return;
+    }
+
+    final anchorPose = await session.getPose(anchor);
+    final camera = await session.getCameraPose();
+    if (anchorPose == null || camera == null) return;
+
+    final found = _found[me] ?? const <int>{};
+    final centres = <int, vm.Vector3>{
+      for (final entry in _sharedObjects.entries)
+        if (entry.key != me && !found.contains(entry.key))
+          entry.key: anchorPose.transformed3(
+            _objectTransform(entry.value)
+                .transformed3(vm.Vector3(0, HiderModel.halfHeight, 0)),
+          ),
+    };
+    final player = nearestAlongRay(
+      eye: camera.getTranslation(),
+      through: hit.worldTransform.getTranslation(),
+      targets: centres,
+    );
+    if (player != null) _tryFind(player);
   }
 
   bool get _canHide =>

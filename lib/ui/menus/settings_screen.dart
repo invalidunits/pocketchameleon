@@ -377,7 +377,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                   ),
                   SizedBox(height: 5),
-                  Text('Development Version 0.1'),
+                  Text('Submittion Version 1.0'),
                 ],
               ),
             ),

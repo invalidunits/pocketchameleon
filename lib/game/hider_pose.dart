@@ -1,15 +1,17 @@
+import 'dart:math' as math;
+
 import 'package:vector_math/vector_math_64.dart' as vm;
 
 /// guy.glb as authored: feet at the origin, up along +Y, facing +X, about
-/// 43 cm tall. In the game he is shrunk by [scale] to about the size of a kiwi.
+/// 43 cm tall. In the game he is shrunk by [scale] to about 1.2 cm.
 class HiderModel {
   static const String uri = 'assets/models/guy.glb';
 
   /// His height in guy.glb, in metres.
   static const double authoredHeight = 0.434;
 
-  /// How tall he is in the game, in metres: about a kiwi fruit.
-  static const double gameHeight = 0.07;
+  /// How tall he is in the game, in metres.
+  static const double gameHeight = 0.07 / 6;
 
   /// Applied to guy.glb (and the ring, which lives in his space) when drawn.
   static const double scale = gameHeight / authoredHeight;
@@ -26,10 +28,10 @@ class HiderModel {
   static const String markerUri = 'assets/models/spot_marker.glb';
 
   /// Where the ring goes in the hider's own (unscaled) space: on the surface
-  /// just behind his back, around his middle (lifted 5 mm before scaling so it
-  /// doesn't flicker).
+  /// just behind his back, around his middle, lifted 2 mm (after scaling) so it
+  /// doesn't flicker.
   static vm.Matrix4 get markerOffset =>
-      vm.Matrix4.translationValues(-backDepth + 0.005, halfHeight, 0);
+      vm.Matrix4.translationValues(-backDepth + 0.002 / scale, halfHeight, 0);
 }
 
 /// World pose for a hider placed at [point]: facing along the surface normal
@@ -89,4 +91,40 @@ vm.Matrix4 hiderPose({
     origin.z,
     1,
   );
+}
+
+/// How far (as an angle seen from the camera) a tap may miss a hider and
+/// still find him: about a fingertip on a phone screen.
+const double findToleranceDegrees = 7;
+
+/// The key of the [targets] point closest to the ray from [eye] through
+/// [through], if any lies in front of the eye within [maxAngleDegrees] of it.
+///
+/// Used to find a tiny hider when a tap lands on the surface near him instead
+/// of on his model.
+K? nearestAlongRay<K>({
+  required vm.Vector3 eye,
+  required vm.Vector3 through,
+  required Map<K, vm.Vector3> targets,
+  double maxAngleDegrees = findToleranceDegrees,
+}) {
+  final direction = through - eye;
+  if (direction.length2 < 1e-12) return null;
+  direction.normalize();
+
+  final maxAngle = maxAngleDegrees * math.pi / 180;
+  K? best;
+  var bestAngle = double.infinity;
+  for (final entry in targets.entries) {
+    final toTarget = entry.value - eye;
+    final along = toTarget.dot(direction);
+    if (along <= 0) continue; // behind the camera
+    final across = (toTarget - direction * along).length;
+    final angle = math.atan2(across, along);
+    if (angle <= maxAngle && angle < bestAngle) {
+      best = entry.key;
+      bestAngle = angle;
+    }
+  }
+  return best;
 }

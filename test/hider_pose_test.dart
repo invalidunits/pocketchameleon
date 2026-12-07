@@ -122,4 +122,45 @@ void main() {
     expectVec(facing(pose), vm.Vector3(0, 0, 1));
     expectVec(head(pose), vm.Vector3(0, 1, 0));
   });
+
+  group('nearestAlongRay (forgiving find taps)', () {
+    final eye = vm.Vector3(0, 1.5, 0);
+
+    test('a tap just beside a hider finds him', () {
+      // Hider 1 m ahead; the tap lands on the wall 5 cm to his side (~2.9°).
+      final found = nearestAlongRay(
+        eye: eye,
+        through: vm.Vector3(0.05, 1.5, -1.2),
+        targets: {2: vm.Vector3(0, 1.5, -1)},
+      );
+      expect(found, 2);
+    });
+
+    test('a tap far from every hider finds nobody', () {
+      final found = nearestAlongRay(
+        eye: eye,
+        through: vm.Vector3(0.5, 1.5, -1), // ~26.6° off
+        targets: {2: vm.Vector3(0, 1.5, -1)},
+      );
+      expect(found, isNull);
+    });
+
+    test('picks the hider closest to the tap direction', () {
+      final found = nearestAlongRay(
+        eye: eye,
+        through: vm.Vector3(0.04, 1.5, -1),
+        targets: {1: vm.Vector3(-0.06, 1.5, -1), 3: vm.Vector3(0.05, 1.5, -1)},
+      );
+      expect(found, 3);
+    });
+
+    test('ignores hiders behind the camera', () {
+      final found = nearestAlongRay(
+        eye: eye,
+        through: vm.Vector3(0, 1.5, -1),
+        targets: {1: vm.Vector3(0, 1.5, 1)},
+      );
+      expect(found, isNull);
+    });
+  });
 }
