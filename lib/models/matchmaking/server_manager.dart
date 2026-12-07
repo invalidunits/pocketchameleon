@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../constants.dart';
 import '../../server.dart';
+import '../wallet_storage.dart';
 import 'game_server.dart';
 import 'player.dart';
 import 'round_info.dart';
@@ -47,6 +48,7 @@ class ServerManager extends ChangeNotifier {
     jimmies += 100;
     _lastDailyRewardClaim = DateTime.now();
 
+    _saveWallet();
     notifyListeners();
     return true;
   }
@@ -73,6 +75,7 @@ class ServerManager extends ChangeNotifier {
         if (result.player != me) continue;
         lastReward = result.reward;
         jimmies += result.reward;
+        if (result.reward != 0) _saveWallet();
       }
     }
     notifyListeners();
@@ -92,6 +95,7 @@ class ServerManager extends ChangeNotifier {
     jimmies -= 100;
     ownedNameColors.add(color);
 
+    _saveWallet();
     notifyListeners();
     return true;
   }
@@ -103,8 +107,67 @@ class ServerManager extends ChangeNotifier {
 
     selectedNameColor = color;
     _sendNameColor();
+    _saveWallet();
     notifyListeners();
     return true;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Saving the shop data (jimmies, colours, daily reward) on this device
+  // ---------------------------------------------------------------------------
+
+  final WalletStorage _walletStorage;
+
+  /// Saves run one after another, each writing the state at the time it runs.
+  Future<void> _walletSave = Future.value();
+
+  /// The wallet changed before [loadWallet] finished: keep what's in memory.
+  bool _walletChangedBeforeLoad = false;
+  bool _walletLoaded = false;
+
+  /// Restores jimmies, owned colours, the selected colour and the last daily
+  /// reward claim from local storage. Call once at startup.
+  Future<void> loadWallet() async {
+    try {
+      final saved = await _walletStorage.load();
+      if (_walletChangedBeforeLoad) {
+        _walletLoaded = true;
+        _saveWallet();
+        return;
+      }
+      jimmies = saved.jimmies;
+      ownedNameColors
+        ..clear()
+        ..addAll(saved.ownedNameColors);
+      selectedNameColor = saved.selectedNameColor;
+      _lastDailyRewardClaim = saved.lastDailyRewardClaim;
+      _sendNameColor();
+    } catch (e) {
+      debugPrint('Could not load the saved wallet: $e');
+    }
+    _walletLoaded = true;
+    notifyListeners();
+  }
+
+  void _saveWallet() {
+    if (!_walletLoaded) {
+      _walletChangedBeforeLoad = true;
+      return;
+    }
+    _walletSave = _walletSave.then((_) async {
+      try {
+        await _walletStorage.save(
+          Wallet(
+            jimmies: jimmies,
+            ownedNameColors: {...ownedNameColors},
+            selectedNameColor: selectedNameColor,
+            lastDailyRewardClaim: _lastDailyRewardClaim,
+          ),
+        );
+      } catch (e) {
+        debugPrint('Could not save the wallet: $e');
+      }
+    });
   }
 
   GameServer? _activeServer;
@@ -112,8 +175,9 @@ class ServerManager extends ChangeNotifier {
   StreamSubscription<Map<String, dynamic>>? _messageSub;
   final _messages = StreamController<Map<String, dynamic>>.broadcast();
 
-  ServerManager({MatchServerClient? client})
-    : client = client ?? MatchServerClient() {
+  ServerManager({MatchServerClient? client, WalletStorage? walletStorage})
+    : client = client ?? MatchServerClient(),
+      _walletStorage = walletStorage ?? const WalletStorage() {
     currentPlayer = Player(id: _generatePlayerId(), name: generateRandomName());
   }
 

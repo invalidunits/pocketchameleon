@@ -33,6 +33,7 @@ class _MyAppState extends State<MyApp> {
   void initState() {
     super.initState();
     _authError = widget.configurationError;
+    serverManager.loadWallet();
     _restoreSession();
   }
 
