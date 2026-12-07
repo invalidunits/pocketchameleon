@@ -211,6 +211,19 @@ internal class AndroidARView(
                                 result.error("Error", "could not get anchor pose", null)
                             }
                         }
+                        "estimateHostingQuality" -> {
+                            // Patched for PocketChameleon: lets the app wait until the spot
+                            // is mapped well enough before hosting. 0 insufficient,
+                            // 1 sufficient, 2 good, -1 not available.
+                            val camera = currentFrame?.camera
+                            val quality = try {
+                                if (camera == null || camera.trackingState != TrackingState.TRACKING) -1
+                                else session?.estimateFeatureMapQualityForHosting(camera.pose)?.ordinal ?: -1
+                            } catch (e: Exception) {
+                                -1
+                            }
+                            result.success(quality)
+                        }
                         "getCameraPose" -> {
                             val cameraPose = currentFrame?.camera?.displayOrientedPose
                             if (cameraPose != null) {
@@ -390,6 +403,7 @@ internal class AndroidARView(
                             anchorId?.let {
                                 cloudAnchorHandler.resolveCloudAnchor(anchorId, cloudAnchorDownloadedListener())
                             }
+                            result.success(true)
                         }
                         else -> {}
                     }

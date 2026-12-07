@@ -19,6 +19,7 @@ import '../models/matchmaking/game_server.dart';
 import '../models/matchmaking/round_info.dart';
 import '../models/matchmaking/server_manager.dart';
 import '../models/name_colors.dart';
+import '../server.dart';
 import 'hider_pose.dart';
 
 /// Shared AR scene for everyone in the active match, using ARCore Cloud Anchors
@@ -33,6 +34,7 @@ import 'hider_pose.dart';
 ///    anchor, so everyone sees it in the same spot.
 ///
 /// Server messages used (see Match.cs):
+///   client -> server  {"type":"hosting"}                 about to host (others wait)
 ///   client -> server  {"type":"setCloudAnchor","id"}
 ///   client -> server  {"type":"placeObject","x","y","z","qx","qy","qz","qw"}
 ///                      (position and rotation, relative to the anchor)
@@ -46,6 +48,8 @@ import 'hider_pose.dart';
 /// minPlayers) has the anchor, the server starts a 1-minute hiding phase, then
 /// a 1-minute searching phase:
 ///   client -> server  {"type":"synced","anchorId"}   we have the match's anchor
+///   client -> server  {"type":"startHiding"}         start without players still
+///                                                    looking for the anchor
 ///   client -> server  {"type":"cancelSpot"}          drop our spot (not locked in)
 ///   client -> server  {"type":"doneHiding"}          lock in our spot
 ///   client -> server  {"type":"find","player"}       tapped that player's guy
@@ -54,7 +58,7 @@ import 'hider_pose.dart';
 ///   server -> client  {"type":"round","phase","remainingMs","durationMs",
 ///                      "synced":[...],"doneHiding":[...],"spectating":[...],
 ///                      "found":[{"seeker","players"}],"winner","endReason",
-///                      "minPlayers"}
+///                      "minPlayers","hosting"}
 ///   server -> client  {"type":"playerFound","seeker","player"}
 /// While hiding, the server only shows each player their own object. Tapping a
 /// surface picks a spot (shown with a ring); the player then locks it in or
@@ -88,6 +92,10 @@ enum _Phase {
   /// No anchor in this match yet: tapping hosts one.
   needHost,
 
+  /// We placed the anchor locally and are waiting for ARCore to map the spot
+  /// well enough to host it (uploading too early fails or resolves slowly).
+  mapping,
+
   /// Uploading our anchor to Google.
   hosting,
 
@@ -117,6 +125,33 @@ class _SharedArScreenState extends State<SharedArScreen> {
   /// Gives up on hosting if the plugin hasn't answered by then.
   static const Duration _hostTimeout = Duration(seconds: 60);
   Timer? _hostTimer;
+
+  /// Upload once ARCore rates the spot "sufficient" or better, or after this
+  /// long regardless.
+  static const Duration _mappingMaxWait = Duration(seconds: 12);
+  Timer? _mappingTicker;
+  DateTime? _mappingSince;
+
+  /// ARCore's hosting quality for what the camera sees: 0 insufficient,
+  /// 1 sufficient, 2 good, -1 unknown.
+  int _mappingQuality = -1;
+
+  /// Failed uploads are retried on the same spot this many times in all.
+  static const int _maxHostAttempts = 3;
+  int _hostAttempts = 0;
+
+  /// A failed resolve is retried after this.
+  static const Duration _resolveRetryDelay = Duration(seconds: 2);
+  Timer? _resolveRetry;
+  int _resolveAttempts = 0;
+  DateTime? _resolvingSince;
+
+  /// Redraws once a second during setup so hints can change with time.
+  Timer? _setupTicker;
+
+  /// Player who said they're hosting the anchor, and when we heard it.
+  int? _hostingPlayer;
+  DateTime? _hostingHeardAt;
 
   ARSessionManager? _session;
   ARObjectManager? _objects;
@@ -189,6 +224,9 @@ class _SharedArScreenState extends State<SharedArScreen> {
   void dispose() {
     _messagesSub?.cancel();
     _hostTimer?.cancel();
+    _mappingTicker?.cancel();
+    _resolveRetry?.cancel();
+    _setupTicker?.cancel();
     _countdownTicker?.cancel();
     widget.serverManager.removeListener(_onManagerChanged);
     widget.serverManager.reportScreen('lobby');
@@ -254,7 +292,8 @@ class _SharedArScreenState extends State<SharedArScreen> {
   /// Moves towards whatever anchor the server says the match uses.
   void _syncWithServer() {
     if (!_viewReady || !_serverStateKnown) return;
-    if (_phase == _Phase.hosting) return; // our upload will set the server's id
+    // Our upload will set the server's id.
+    if (_phase == _Phase.hosting || _phase == _Phase.mapping) return;
 
     final id = _serverAnchorId;
     if (id == null) {
@@ -267,8 +306,30 @@ class _SharedArScreenState extends State<SharedArScreen> {
     }
 
     _clearScene();
+    _resolveRetry?.cancel();
+    _resolveAttempts = 1;
+    _resolvingSince = DateTime.now();
     _setPhase(_Phase.resolving);
     _anchors?.downloadAnchor(id);
+  }
+
+  /// Tries resolving the match's anchor again (after a failure, or on request).
+  void _retryResolve({Duration delay = Duration.zero}) {
+    _resolveRetry?.cancel();
+    _resolveRetry = Timer(delay, () {
+      final id = _serverAnchorId;
+      if (!mounted || _phase != _Phase.resolving || id == null) return;
+      setState(() => _resolveAttempts++);
+      _anchors?.downloadAnchor(id);
+    });
+  }
+
+  /// Someone else told the server they're hosting, recently enough to trust.
+  bool get _someoneElseHosting {
+    final player = _hostingPlayer;
+    final heard = _hostingHeardAt;
+    if (player == null || player == _myIndex || heard == null) return false;
+    return DateTime.now().difference(heard) < const Duration(seconds: 90);
   }
 
   Future<void> _hostAnchorAt(ARHitTestResult hit) async {
@@ -286,6 +347,43 @@ class _SharedArScreenState extends State<SharedArScreen> {
       return;
     }
     _anchor = anchor;
+    _hostAttempts = 0;
+    // Tell the others so they wait for this anchor instead of hosting their own.
+    _send({'type': 'hosting'});
+    _startMapping();
+  }
+
+  /// Waits (polling ARCore) until the spot is mapped well enough, then uploads.
+  void _startMapping() {
+    _mappingSince = DateTime.now();
+    _mappingQuality = -1;
+    _setPhase(_Phase.mapping);
+    _mappingTicker?.cancel();
+    _mappingTicker = Timer.periodic(
+      const Duration(milliseconds: 400),
+      (_) => _checkMapping(),
+    );
+  }
+
+  Future<void> _checkMapping() async {
+    if (_phase != _Phase.mapping) {
+      _mappingTicker?.cancel();
+      return;
+    }
+    final quality = await _session?.estimateHostingQuality() ?? -1;
+    if (!mounted || _phase != _Phase.mapping) return;
+    if (quality != _mappingQuality) setState(() => _mappingQuality = quality);
+    final since = _mappingSince ?? DateTime.now();
+    final waited = DateTime.now().difference(since);
+    if (quality >= 1 || waited >= _mappingMaxWait) _uploadAnchor();
+  }
+
+  Future<void> _uploadAnchor() async {
+    final anchors = _anchors;
+    final anchor = _anchor;
+    if (anchors == null || anchor is! ARPlaneAnchor) return;
+    _mappingTicker?.cancel();
+    _hostAttempts++;
     _setPhase(_Phase.hosting);
     _hostTimer?.cancel();
     _hostTimer = Timer(_hostTimeout, () {
@@ -297,12 +395,25 @@ class _SharedArScreenState extends State<SharedArScreen> {
     });
 
     final uploading = await anchors.uploadAnchor(anchor) ?? false;
-    if (!uploading) {
-      _snack('Could not start uploading the anchor.');
-      _clearScene();
-      _setPhase(_Phase.needHost);
+    if (!uploading && identical(_anchor, anchor)) {
+      _retryHosting('Could not start uploading the anchor.');
     }
     // Hosting takes a few seconds; keep the area in view.
+  }
+
+  /// An upload failed: scan a bit more and try the same spot again, up to
+  /// [_maxHostAttempts] times, before asking for a new tap.
+  void _retryHosting(String reason) {
+    if (_phase != _Phase.hosting) return;
+    _hostTimer?.cancel();
+    if (_hostAttempts >= _maxHostAttempts) {
+      _snack('$reason Move around the spot, then tap it again.');
+      _abandonHosting();
+      return;
+    }
+    _snack('$reason Keep moving around the spot; trying again…');
+    _send({'type': 'hosting'}); // still on it
+    _startMapping();
   }
 
   /// Drops the anchor we were hosting so the next tap can try again.
@@ -320,12 +431,17 @@ class _SharedArScreenState extends State<SharedArScreen> {
         anchor != null &&
         message.contains('uploading anchor') &&
         message.contains('(anchor ${anchor.name})')) {
-      _abandonHosting();
+      _retryHosting('Saving the anchor failed.');
+    } else if (_phase == _Phase.resolving &&
+        message.contains('downloading anchor')) {
+      // Resolving gave up (or couldn't start): keep trying while we're here.
+      _retryResolve(delay: _resolveRetryDelay);
     }
   }
 
   void _onAnchorUploaded(ARAnchor anchor) {
-    if (!identical(anchor, _anchor)) return;
+    // A late answer to an upload we already retried or gave up on.
+    if (!identical(anchor, _anchor) || _phase != _Phase.hosting) return;
     _hostTimer?.cancel();
     final id = (anchor as ARPlaneAnchor).cloudanchorid;
     if (id == null || id.isEmpty) return;
@@ -380,7 +496,16 @@ class _SharedArScreenState extends State<SharedArScreen> {
     try {
       switch (_phase) {
         case _Phase.needHost:
+          if (_someoneElseHosting) {
+            _snack(
+              '${_playerName(_hostingPlayer!)} is setting the anchor. Wait '
+              'for it, then point at the same spot.',
+            );
+            break;
+          }
           await _hostAnchorAt(hit);
+        case _Phase.mapping:
+          await _hostAnchorAt(hit); // move the spot before it's uploaded
         case _Phase.ready:
           if (_canHide && !_hasSpot) {
             await _placeObjectAt(hit);
@@ -467,7 +592,10 @@ class _SharedArScreenState extends State<SharedArScreen> {
         if (_phase == _Phase.hosting && _anchor?.cloudanchorid == id) {
           _setPhase(_Phase.ready); // our own upload came back
         } else {
-          if (_phase == _Phase.hosting) _clearScene(); // someone else won
+          // Someone else's anchor won.
+          if (_phase == _Phase.hosting || _phase == _Phase.mapping) {
+            _clearScene();
+          }
           _setPhase(_Phase.starting);
           _syncWithServer();
         }
@@ -611,6 +739,10 @@ class _SharedArScreenState extends State<SharedArScreen> {
           ? results.map(RoundResult.tryParse).whereType<RoundResult>().toList()
           : const [];
       _minPlayers = (json['minPlayers'] as num?)?.toInt() ?? _minPlayers;
+      final hosting = (json['hosting'] as num?)?.toInt();
+      // The server drops a claim that lapses; refresh our copy while it holds.
+      _hostingHeardAt = hosting == null ? null : DateTime.now();
+      _hostingPlayer = hosting;
       _roundEndsAt = timed
           ? DateTime.now().add(Duration(milliseconds: remainingMs))
           : null;
@@ -794,6 +926,19 @@ class _SharedArScreenState extends State<SharedArScreen> {
   void _setPhase(_Phase phase) {
     if (_phase == phase) return;
     if (phase != _Phase.hosting) _hostTimer?.cancel();
+    if (phase != _Phase.mapping) _mappingTicker?.cancel();
+    if (phase != _Phase.resolving) _resolveRetry?.cancel();
+    final settingUp =
+        phase == _Phase.needHost ||
+        phase == _Phase.mapping ||
+        phase == _Phase.hosting ||
+        phase == _Phase.resolving;
+    _setupTicker?.cancel();
+    _setupTicker = settingUp
+        ? Timer.periodic(const Duration(seconds: 1), (_) {
+            if (mounted) setState(() {});
+          })
+        : null;
     if (mounted) setState(() => _phase = phase);
     if (phase == _Phase.ready) _reportSynced();
   }
@@ -810,16 +955,40 @@ class _SharedArScreenState extends State<SharedArScreen> {
       case _Phase.starting:
         return 'Starting AR…';
       case _Phase.needHost:
+        if (_someoneElseHosting) {
+          return '${_playerName(_hostingPlayer!)} is setting the shared '
+              'anchor. Look at the same area so your phone is ready to find it.';
+        }
         return _isSpectator
             ? 'Waiting for a player to set the shared anchor…'
             : 'Move your phone slowly over the play area until surfaces '
-                  'appear, then tap the spot everyone will share.';
+                  'appear, then tap a spot with lots of detail (not a blank '
+                  'floor or wall). Everyone will share it.';
+      case _Phase.mapping:
+        final quality = switch (_mappingQuality) {
+          2 => 'good',
+          1 => 'OK',
+          0 => 'too low',
+          _ => 'checking…',
+        };
+        return 'Scanning the spot: walk slowly around it so your phone sees it '
+            'from different sides. Scan quality: $quality. Tap elsewhere to '
+            'move it.';
       case _Phase.hosting:
-        return 'Saving the shared anchor to the cloud… keep that spot in view '
-            'and move around it a little.';
+        return 'Saving the shared anchor to the cloud… keep that spot in view'
+            '${_hostAttempts > 1 ? ' (try $_hostAttempts of $_maxHostAttempts)' : ''}.';
       case _Phase.resolving:
-        return 'Finding the shared anchor… point your phone at the spot the '
-            'other player chose and move around it slowly.';
+        final since = _resolvingSince;
+        final slow =
+            since != null &&
+            DateTime.now().difference(since) > const Duration(seconds: 20);
+        final attempt = _resolveAttempts > 1 ? ' (try $_resolveAttempts)' : '';
+        return slow
+            ? 'Still looking for the shared anchor$attempt. Stand where it was '
+                  'set and point at the same spot from about a metre away. If '
+                  'it never shows up, tap ⟲ to set a new one here.'
+            : 'Finding the shared anchor$attempt… point your phone at the spot '
+                  'the other player chose and move around it slowly.';
       case _Phase.ready:
         return _roundInstruction;
     }
@@ -834,6 +1003,11 @@ class _SharedArScreenState extends State<SharedArScreen> {
         if (players < _minPlayers) {
           return 'Shared anchor ready. Waiting for at least $_minPlayers '
               'players to join…';
+        }
+        final waiting = _unsyncedPlayers;
+        if (waiting.isNotEmpty) {
+          return 'Shared anchor ready. Waiting for '
+              '${waiting.map(_playerName).join(', ')} to find it…';
         }
         return 'Shared anchor ready. Hiding starts when every player has '
             'found it…';
@@ -941,10 +1115,31 @@ class _SharedArScreenState extends State<SharedArScreen> {
     );
   }
 
-  /// "Lock in" / "Cancel" once we've picked a spot.
+  /// Players in the match whose device hasn't found the anchor yet.
+  List<int> get _unsyncedPlayers => [
+    for (final p in widget.server.status?.players ?? const <MatchPlayer>[])
+      if (!_syncedPlayers.contains(p.index)) p.index,
+  ];
+
+  /// We have the anchor, enough others do too, and someone is still looking.
+  bool get _canStartWithout =>
+      _round == _Round.setup &&
+      _syncedPlayers.contains(_myIndex) &&
+      _syncedPlayers.length >= _minPlayers &&
+      _unsyncedPlayers.isNotEmpty;
+
+  /// "Lock in" / "Cancel" once we've picked a spot, or "Start without…" while
+  /// someone can't find the anchor.
   Widget _buildRoundButton() {
     Widget? button;
-    if (_canHide && _hasSpot) {
+    if (_canStartWithout) {
+      final names = _unsyncedPlayers.map(_playerName).join(', ');
+      button = FilledButton.icon(
+        onPressed: () => _send({'type': 'startHiding'}),
+        icon: const Icon(Icons.play_arrow),
+        label: Text('Start without $names'),
+      );
+    } else if (_canHide && _hasSpot) {
       button = Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.end,
@@ -1066,6 +1261,7 @@ class _SharedArScreenState extends State<SharedArScreen> {
               _round == _Round.setup &&
               (_phase == _Phase.ready ||
                   _phase == _Phase.resolving ||
+                  _phase == _Phase.mapping ||
                   _phase == _Phase.hosting))
             IconButton(
               tooltip: 'Set a new shared anchor',
@@ -1076,10 +1272,7 @@ class _SharedArScreenState extends State<SharedArScreen> {
             IconButton(
               tooltip: 'Retry finding the anchor',
               icon: const Icon(Icons.refresh),
-              onPressed: () {
-                final id = _serverAnchorId;
-                if (id != null) _anchors?.downloadAnchor(id);
-              },
+              onPressed: _retryResolve,
             ),
         ],
       ),
@@ -1103,7 +1296,8 @@ class _SharedArScreenState extends State<SharedArScreen> {
                 ),
                 child: Row(
                   children: [
-                    if (_phase == _Phase.hosting ||
+                    if (_phase == _Phase.mapping ||
+                        _phase == _Phase.hosting ||
                         _phase == _Phase.resolving) ...[
                       const SizedBox(
                         width: 18,

@@ -8,6 +8,10 @@ protocol CloudAnchorListener {
 }
 
 // Class for handling logic regarding the Google Cloud Anchor API
+//
+// Patched for PocketChameleon: hosting/resolving used to swallow errors thrown
+// when the task couldn't even start (print only), leaving the app waiting
+// forever. They now throw so IosARView can report them through onError.
 class CloudAnchorHandler: NSObject, GARSessionDelegate {
     private var session: GARSession
     private var pendingAnchors = [GARAnchor: (String?, CloudAnchorListener?)]()
@@ -16,35 +20,28 @@ class CloudAnchorHandler: NSObject, GARSessionDelegate {
         self.session = session
     }
     
-    func hostCloudAnchor(anchorName: String, anchor: ARAnchor, listener: CloudAnchorListener?) {
-        do {
-            let newAnchor = try self.session.hostCloudAnchor(anchor)
-            // Register listener so it is invoked when the operation finishes
-            pendingAnchors[newAnchor] = (anchorName, listener)
-        } catch {
-            print(error)
-        }
+    func hostCloudAnchor(anchorName: String, anchor: ARAnchor, listener: CloudAnchorListener?) throws {
+        let newAnchor = try self.session.hostCloudAnchor(anchor)
+        // Register listener so it is invoked when the operation finishes
+        pendingAnchors[newAnchor] = (anchorName, listener)
     }
     
-    func hostCloudAnchorWithTtl(anchorName: String, anchor: ARAnchor, listener: CloudAnchorListener?, ttl: Int) {
-        do {
-            let newAnchor = try self.session.hostCloudAnchor(anchor, ttlDays: ttl)
-            // Register listener so it is invoked when the operation finishes
-            pendingAnchors[newAnchor] = (anchorName, listener)
-        } catch {
-            print(error)
-        }
+    func hostCloudAnchorWithTtl(anchorName: String, anchor: ARAnchor, listener: CloudAnchorListener?, ttl: Int) throws {
+        let newAnchor = try self.session.hostCloudAnchor(anchor, ttlDays: ttl)
+        // Register listener so it is invoked when the operation finishes
+        pendingAnchors[newAnchor] = (anchorName, listener)
     }
     
-    func resolveCloudAnchor(anchorId: String, listener: CloudAnchorListener?) {
-        do {
-            let newAnchor = try self.session.resolveCloudAnchor(anchorId)
-            // Register listener so it is invoked when the operation finishes
-            pendingAnchors[newAnchor] = (nil, listener)
-        } catch {
-            print(error)
-        }
-        
+    func resolveCloudAnchor(anchorId: String, listener: CloudAnchorListener?) throws {
+        let newAnchor = try self.session.resolveCloudAnchor(anchorId)
+        // Register listener so it is invoked when the operation finishes
+        pendingAnchors[newAnchor] = (nil, listener)
+    }
+
+    /// 0 insufficient, 1 sufficient, 2 good: how well ARCore has mapped the
+    /// area seen from [cameraTransform] for hosting an anchor there.
+    func estimateHostingQuality(cameraTransform: simd_float4x4) throws -> Int {
+        return try self.session.estimateFeatureMapQualityForHosting(cameraTransform).rawValue
     }
         
     func session(_ session: GARSession, didHost anchor: GARAnchor) {

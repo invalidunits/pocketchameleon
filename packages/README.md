@@ -26,3 +26,13 @@ Android (`android/src/main/kotlin/.../CloudAnchorHandler.kt` and `AndroidARView.
 Dart (`lib/managers/ar_session_manager.dart`): `ARSessionManager.onErrorReceived` lets the
 app react to native errors (the default snackbar is still shown). The iOS upload error also
 names the anchor.
+
+Faster, sturdier anchor setup:
+
+- `ARSessionManager.estimateHostingQuality()` (both platforms) returns ARCore's
+  feature-map quality for hosting at the current camera pose: 0 insufficient, 1 sufficient,
+  2 good, -1 unknown. The app waits for it before uploading an anchor
+- iOS: hosting or resolving that can't even start (ARCore throws) is reported through
+  `onError` ("Error uploading anchor, could not start: … (anchor <name>)" / "Error downloading
+  anchor, could not start: …") instead of only being printed, so the app can retry
+- `downloadAnchor` now answers its method call on both platforms

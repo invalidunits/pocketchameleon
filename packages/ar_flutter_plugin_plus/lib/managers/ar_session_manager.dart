@@ -61,6 +61,18 @@ class ARSessionManager {
     }
   }
 
+  /// Patched for PocketChameleon: how well ARCore has mapped what the camera
+  /// sees for hosting a cloud anchor there: 0 insufficient, 1 sufficient,
+  /// 2 good, or -1 if it can't tell yet (not tracking, cloud mode off).
+  Future<int> estimateHostingQuality() async {
+    try {
+      return await _channel.invokeMethod<int>('estimateHostingQuality', {}) ??
+          -1;
+    } catch (_) {
+      return -1;
+    }
+  }
+
   /// Returns the given anchor pose in Matrix4 format with respect to the world coordinate system of the [ARView]
   Future<Matrix4?> getPose(ARAnchor anchor) async {
     try {

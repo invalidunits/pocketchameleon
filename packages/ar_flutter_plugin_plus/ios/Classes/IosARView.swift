@@ -100,6 +100,16 @@ class IosARView: NSObject, FlutterPlatformView, ARSCNViewDelegate, UIGestureReco
                 //result(nil)
                 initializeARView(arguments: arguments!, result: result)
                 break
+            case "estimateHostingQuality":
+                // Patched for PocketChameleon: lets the app wait until the spot is
+                // mapped well enough before hosting (hosting too early fails or
+                // makes the anchor slow to resolve). -1 when not available.
+                if let handler = cloudAnchorHandler, let camera = sceneView.session.currentFrame?.camera.transform {
+                    result((try? handler.estimateHostingQuality(cameraTransform: camera)) ?? -1)
+                } else {
+                    result(-1)
+                }
+                break
             case "getCameraPose":
                 if let cameraPose = sceneView.session.currentFrame?.camera.transform {
                     result(serializeMatrix(cameraPose))
@@ -246,10 +256,20 @@ class IosARView: NSObject, FlutterPlatformView, ARSCNViewDelegate, UIGestureReco
             case "uploadAnchor":
                 if let anchorName = arguments!["name"] as? String, let anchor = anchorCollection[anchorName] {
                     print("---------------- HOSTING INITIATED ------------------")
-                    if let ttl = arguments!["ttl"] as? Int {
-                        cloudAnchorHandler?.hostCloudAnchorWithTtl(anchorName: anchorName, anchor: anchor, listener: cloudAnchorUploadedListener(parent: self), ttl: ttl)
-                    } else {
-                        cloudAnchorHandler?.hostCloudAnchor(anchorName: anchorName, anchor: anchor, listener: cloudAnchorUploadedListener(parent: self))
+                    // Patched for PocketChameleon: report a host that can't start.
+                    do {
+                        guard let handler = cloudAnchorHandler else {
+                            throw NSError(domain: "ar_flutter_plugin_plus", code: 1, userInfo: [NSLocalizedDescriptionKey: "cloud anchor mode is not ready"])
+                        }
+                        if let ttl = arguments!["ttl"] as? Int {
+                            try handler.hostCloudAnchorWithTtl(anchorName: anchorName, anchor: anchor, listener: cloudAnchorUploadedListener(parent: self), ttl: ttl)
+                        } else {
+                            try handler.hostCloudAnchor(anchorName: anchorName, anchor: anchor, listener: cloudAnchorUploadedListener(parent: self))
+                        }
+                    } catch {
+                        sessionManagerChannel.invokeMethod("onError", arguments: ["Error uploading anchor, could not start: \(error.localizedDescription) (anchor \(anchorName))"])
+                        result(false)
+                        break
                     }
                 }
                 result(true)
@@ -257,8 +277,19 @@ class IosARView: NSObject, FlutterPlatformView, ARSCNViewDelegate, UIGestureReco
             case "downloadAnchor":
                 if let anchorId = arguments!["cloudanchorid"] as? String {
                     print("---------------- RESOLVING INITIATED ------------------")
-                    cloudAnchorHandler?.resolveCloudAnchor(anchorId: anchorId, listener: cloudAnchorDownloadedListener(parent: self))
+                    // Patched for PocketChameleon: report a resolve that can't start.
+                    do {
+                        guard let handler = cloudAnchorHandler else {
+                            throw NSError(domain: "ar_flutter_plugin_plus", code: 1, userInfo: [NSLocalizedDescriptionKey: "cloud anchor mode is not ready"])
+                        }
+                        try handler.resolveCloudAnchor(anchorId: anchorId, listener: cloudAnchorDownloadedListener(parent: self))
+                    } catch {
+                        sessionManagerChannel.invokeMethod("onError", arguments: ["Error downloading anchor, could not start: \(error.localizedDescription)"])
+                        result(false)
+                        break
+                    }
                 }
+                result(true)
                 break
             default:
                 result(FlutterMethodNotImplemented)
