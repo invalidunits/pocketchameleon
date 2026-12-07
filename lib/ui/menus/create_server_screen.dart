@@ -36,6 +36,9 @@ class _CreateServerScreenState extends State<CreateServerScreen> {
 
   bool _creating = false;
 
+  /// Private lobbies don't show up on the Join screen; friends join by code.
+  bool _isPrivate = false;
+
   Future<void> create() async {
     if (_creating || !_formKey.currentState!.validate()) return;
 
@@ -46,6 +49,7 @@ class _CreateServerScreenState extends State<CreateServerScreen> {
     try {
       server = await widget.serverManager.createServer(
         name: _nameController.text.trim(),
+        isPrivate: _isPrivate,
       );
     } catch (e) {
       if (!mounted) return;
@@ -153,10 +157,46 @@ class _CreateServerScreenState extends State<CreateServerScreen> {
                 decoration: const InputDecoration(
                   hintText: 'Optional',
                   helperText:
-                      'Only shown on your device — the server assigns a match code.',
+                      'This will be shown publically — be careful..',
                   prefixIcon: Icon(Icons.edit),
                   border: OutlineInputBorder(),
                 ),
+              ),
+              const SizedBox(height: 20),
+              const Text(
+                'Visibility',
+                style: TextStyle(fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: SegmentedButton<bool>(
+                  segments: const [
+                    ButtonSegment(
+                      value: false,
+                      label: Text('Public'),
+                      icon: Icon(Icons.public),
+                    ),
+                    ButtonSegment(
+                      value: true,
+                      label: Text('Private'),
+                      icon: Icon(Icons.lock),
+                    ),
+                  ],
+                  selected: {_isPrivate},
+                  onSelectionChanged: _creating
+                      ? null
+                      : (selection) =>
+                            setState(() => _isPrivate = selection.first),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                _isPrivate
+                    ? 'Hidden from the server list. Share the match code so '
+                          'friends can join.'
+                    : 'Listed on the Join screen, so anyone can join.',
+                style: Theme.of(context).textTheme.bodySmall,
               ),
               const SizedBox(height: 30),
               SizedBox(

@@ -235,9 +235,13 @@ class ServerManager extends ChangeNotifier {
   // Server calls
   // ---------------------------------------------------------------------------
 
-  /// All matches currently on the server.
+  /// The public matches on the server (private ones are joined by code).
   Future<List<GameServer>> fetchServers() async {
-    final statuses = await client.listMatches();
+    // The server already leaves private matches out; filter anyway in case
+    // it's an older server that lists them.
+    final statuses = (await client.listMatches())
+        .where((status) => !status.isPrivate)
+        .toList();
     statuses.sort(
       (a, b) => (b.createdAt ?? DateTime(0)).compareTo(a.createdAt ?? DateTime(0)),
     );
@@ -252,11 +256,17 @@ class ServerManager extends ChangeNotifier {
     return status == null ? null : GameServer.fromStatus(status);
   }
 
-  /// Creates a new match on the server and joins it as a player.
-  Future<GameServer> createServer({String? name}) async {
+  /// Creates a new match on the server and joins it as a player. A private
+  /// match isn't listed on the Join screen; others join it with the code.
+  Future<GameServer> createServer({String? name, bool isPrivate = false}) async {
     _ensureNotInMatch();
-    final id = await client.createMatch(name: name);
-    final server = GameServer(id: id, name: name, createdByMe: true);
+    final id = await client.createMatch(name: name, isPrivate: isPrivate);
+    final server = GameServer(
+      id: id,
+      name: name,
+      createdByMe: true,
+      isPrivate: isPrivate,
+    );
     return _join(server, spectate: false);
   }
 

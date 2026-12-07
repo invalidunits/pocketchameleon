@@ -60,6 +60,9 @@ class MatchStatus {
 
   /// Match name set by its creator (null from servers that don't send one).
   final String? name;
+
+  /// Private matches aren't listed; they can only be joined with the code.
+  final bool isPrivate;
   final MatchState state;
   final int connectedPlayers;
   final int spectators;
@@ -71,6 +74,7 @@ class MatchStatus {
   const MatchStatus({
     required this.id,
     this.name,
+    this.isPrivate = false,
     required this.state,
     required this.connectedPlayers,
     required this.spectators,
@@ -92,6 +96,7 @@ class MatchStatus {
     return MatchStatus(
       id: json['id'] as String,
       name: json['name'] as String?,
+      isPrivate: json['isPrivate'] as bool? ?? false,
       state: _parseMatchState(json['state']),
       connectedPlayers: (json['connectedPlayers'] as num?)?.toInt() ?? 0,
       spectators: (json['spectators'] as num?)?.toInt() ?? 0,
@@ -114,6 +119,7 @@ class MatchStatus {
     return MatchStatus(
       id: json['matchId'] as String,
       name: json['name'] as String? ?? previous?.name,
+      isPrivate: json['isPrivate'] as bool? ?? previous?.isPrivate ?? false,
       state: state,
       connectedPlayers: connected,
       spectators: (json['spectators'] as num?)?.toInt() ?? 0,
@@ -287,7 +293,9 @@ class MatchServerClient {
       // Report unexpected replies instead of leaving callers' spinners running.
       throw ServerException('$action failed: unexpected reply (${e.message}).');
     } on TypeError {
-      throw ServerException('$action failed: unexpected reply from the server.');
+      throw ServerException(
+        '$action failed: unexpected reply from the server.',
+      );
     }
   }
 
@@ -305,16 +313,19 @@ class MatchServerClient {
   }
 
   /// `POST /match`: creates a match called [name] (the server picks
-  /// "Match CODE" if it's empty) and returns its code.
-  Future<String> createMatch({String? name}) {
+  /// "Match CODE" if it's empty) and returns its code. A [isPrivate] match is
+  /// left out of the match list and can only be joined with its code.
+  Future<String> createMatch({String? name, bool isPrivate = false}) {
     return _guard('Creating match', () async {
       var uri = _uri('/match');
       final trimmed = name?.trim() ?? '';
-      if (trimmed.isNotEmpty) {
-        uri = uri.replace(
-          queryParameters: {...uri.queryParameters, 'name': trimmed},
-        );
-      }
+      uri = uri.replace(
+        queryParameters: {
+          ...uri.queryParameters,
+          if (trimmed.isNotEmpty) 'name': trimmed,
+          if (isPrivate) 'private': 'true',
+        },
+      );
       final response = await _http
           .post(uri, headers: await _authHeaders())
           .timeout(_requestTimeout);

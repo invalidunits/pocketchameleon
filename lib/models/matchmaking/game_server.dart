@@ -25,13 +25,21 @@ class GameServer {
   /// True if we created this match from this device.
   final bool createdByMe;
 
+  /// Whether we asked for a private match, until the server reports it.
+  final bool _localPrivate;
+
+  /// Private matches aren't listed on the Join screen; players need the code.
+  bool get isPrivate => status?.isPrivate ?? _localPrivate;
+
   GameServer({
     required this.id,
     String? name,
     this.status,
     this.playerIndex,
     this.createdByMe = false,
-  }) : _localName = name == null || name.trim().isEmpty ? null : name.trim();
+    bool isPrivate = false,
+  }) : _localName = name == null || name.trim().isEmpty ? null : name.trim(),
+       _localPrivate = isPrivate;
 
   factory GameServer.fromStatus(MatchStatus status) =>
       GameServer(id: status.id, status: status);

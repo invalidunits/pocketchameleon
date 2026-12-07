@@ -52,3 +52,11 @@ ABCabc123123!
 ## AI Acknowledgements
 
 I acknowledge the use of Copilot to help reformat and style UI and UX. 
+
+
+# Test Accounts:
+Email: dylan.reid1@ontariotechu.net
+Password: Password1!
+
+Email: noah.hewitt@ontariotechu.net
+Password: Password1!

@@ -380,8 +380,12 @@ class _LobbyScreenState extends State<LobbyScreen> {
               const SizedBox(height: 25),
               Card(
                 child: ListTile(
-                  leading: const Icon(Icons.key),
-                  title: const Text('Match Code'),
+                  leading: Icon(server.isPrivate ? Icons.lock : Icons.key),
+                  title: Text(
+                    server.isPrivate
+                        ? 'Match Code · Private (share it to invite friends)'
+                        : 'Match Code',
+                  ),
                   subtitle: SelectableText(
                     server.code,
                     style: const TextStyle(
