@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../../models/matchmaking/game_server.dart';
 import '../../models/matchmaking/server_manager.dart';
 import '../../server.dart';
+import '../components/app_drawer.dart';
 import 'lobby_screen.dart';
 
 class JoinServerScreen extends StatefulWidget {
@@ -47,10 +48,11 @@ class _JoinServerScreenState extends State<JoinServerScreen> {
         _servers = servers;
         _loading = false;
       });
-    } on ServerException catch (e) {
-      if (!mounted) return;
+    } catch (e) {
+      if (!mounted || silent) return;
+
       setState(() {
-        _loadError = e.message;
+        _loadError = '$e';
         _loading = false;
       });
     }
@@ -83,10 +85,10 @@ class _JoinServerScreenState extends State<JoinServerScreen> {
       );
       if (!mounted) return;
       _goToLobby(joined);
-    } on ServerException catch (e) {
+    } catch (e) {
       if (!mounted) return;
       setState(() => _joining = false);
-      _showMessage(e.message);
+      _showMessage('$e');
       _refresh();
     }
   }
@@ -103,10 +105,10 @@ class _JoinServerScreenState extends State<JoinServerScreen> {
     GameServer? server;
     try {
       server = await widget.serverManager.findServer(code);
-    } on ServerException catch (e) {
+    } catch (e) {
       if (!mounted) return;
       setState(() => _joining = false);
-      _showMessage(e.message);
+      _showMessage('$e');
       return;
     }
     if (!mounted) return;
@@ -131,11 +133,14 @@ class _JoinServerScreenState extends State<JoinServerScreen> {
       );
       if (!mounted) return;
       setState(() => _quickMatchCancel = null);
-      if (server != null) _goToLobby(server);
-    } on ServerException catch (e) {
+
+      if (server != null) {
+        _goToLobby(server);
+      }
+    } catch (e) {
       if (!mounted) return;
       setState(() => _quickMatchCancel = null);
-      _showMessage(e.message);
+      _showMessage('$e');
     }
   }
 

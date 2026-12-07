@@ -4,6 +4,7 @@ import '../../constants.dart';
 import '../../models/matchmaking/game_server.dart';
 import '../../models/matchmaking/server_manager.dart';
 import '../../server.dart';
+import '../components/app_drawer.dart';
 import 'lobby_screen.dart';
 
 class CreateServerScreen extends StatefulWidget {
@@ -33,11 +34,11 @@ class _CreateServerScreenState extends State<CreateServerScreen> {
       server = await widget.serverManager.createServer(
         name: _nameController.text.trim(),
       );
-    } on ServerException catch (e) {
+    } catch (e) {
       if (!mounted) return;
       setState(() => _creating = false);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(e.message)),
+        SnackBar(content: Text('$e')),
       );
       return;
     }

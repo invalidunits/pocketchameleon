@@ -269,6 +269,11 @@ class MatchServerClient {
       throw ServerException(
         'Could not reach the server at $baseUri (${e.message}).',
       );
+    } on FormatException catch (e) {
+      // Report unexpected replies instead of leaving callers' spinners running.
+      throw ServerException('$action failed: unexpected reply (${e.message}).');
+    } on TypeError {
+      throw ServerException('$action failed: unexpected reply from the server.');
     }
   }
 
@@ -285,14 +290,30 @@ class MatchServerClient {
     });
   }
 
-  /// `POST /match`
-  Future<String> createMatch() {
+  /// `POST /match`: creates a match called [name] (the server picks
+  /// "Match CODE" if it's empty) and returns its code.
+  Future<String> createMatch({String? name}) {
     return _guard('Creating match', () async {
       final response = await _http
           .post(_uri('/match'), headers: await _authHeaders())
           .timeout(_requestTimeout);
       if (response.statusCode != 200) _fail('Creating match', response);
-      return _decode(response) as String;
+      // The code arrives as a JSON string, but older servers sent bare text.
+      final body = response.body.trim();
+      String? code;
+      try {
+        final decoded = jsonDecode(body);
+        if (decoded is String) code = decoded;
+        if (decoded is Map && decoded['id'] is String) {
+          code = decoded['id'] as String;
+        }
+      } on FormatException {
+        code = body;
+      }
+      if (code == null || code.isEmpty) {
+        throw const ServerException('The server did not return a match code.');
+      }
+      return code;
     });
   }
 
