@@ -1,22 +1,33 @@
 import 'package:vector_math/vector_math_64.dart' as vm;
 
 /// guy.glb as authored: feet at the origin, up along +Y, facing +X, about
-/// 43 cm tall.
+/// 43 cm tall. In the game he is shrunk by [scale] to about the size of a kiwi.
 class HiderModel {
   static const String uri = 'assets/models/guy.glb';
 
-  /// How far his back sits behind his origin (-X), in metres.
+  /// His height in guy.glb, in metres.
+  static const double authoredHeight = 0.434;
+
+  /// How tall he is in the game, in metres: about a kiwi fruit.
+  static const double gameHeight = 0.07;
+
+  /// Applied to guy.glb (and the ring, which lives in his space) when drawn.
+  static const double scale = gameHeight / authoredHeight;
+
+  /// How far his back sits behind his origin (-X), in guy.glb metres.
   static const double backDepth = 0.048;
 
-  /// Half his height, so the tapped point ends up at his middle.
+  /// Half his height in guy.glb metres, so the tapped point ends up at his
+  /// middle.
   static const double halfHeight = 0.217;
 
   /// Ring shown around a spot that isn't locked in yet
   /// (from tool/generate_spot_marker.py). It lies in its YZ plane.
   static const String markerUri = 'assets/models/spot_marker.glb';
 
-  /// Where the ring goes in the hider's own space: on the surface just behind
-  /// his back, around his middle (lifted 5 mm so it doesn't flicker).
+  /// Where the ring goes in the hider's own (unscaled) space: on the surface
+  /// just behind his back, around his middle (lifted 5 mm before scaling so it
+  /// doesn't flicker).
   static vm.Matrix4 get markerOffset =>
       vm.Matrix4.translationValues(-backDepth + 0.005, halfHeight, 0);
 }
@@ -55,8 +66,11 @@ vm.Matrix4 hiderPose({
   up.normalize();
   final side = normal.cross(up)..normalize(); // model +Z
 
+  // The offsets are in guy.glb units; he is drawn at HiderModel.scale.
   final origin =
-      point + normal * HiderModel.backDepth - up * HiderModel.halfHeight;
+      point +
+      normal * (HiderModel.backDepth * HiderModel.scale) -
+      up * (HiderModel.halfHeight * HiderModel.scale);
   return vm.Matrix4(
     normal.x,
     normal.y,

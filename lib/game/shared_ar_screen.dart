@@ -845,7 +845,7 @@ class _SharedArScreenState extends State<SharedArScreen> {
     return vm.Matrix4.compose(
       object.position,
       object.rotation,
-      vm.Vector3.all(1),
+      vm.Vector3.all(HiderModel.scale),
     );
   }
 

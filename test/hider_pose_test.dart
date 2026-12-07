@@ -54,7 +54,8 @@ void main() {
     expectVec(head(pose), vm.Vector3(0, 1, 0));
     // His back (model x = -backDepth) touches the wall at the tapped height middle.
     final backMiddle = pose.transformed3(
-      vm.Vector3(-HiderModel.backDepth, HiderModel.halfHeight, 0),
+      vm.Vector3(-HiderModel.backDepth, HiderModel.halfHeight, 0) *
+          HiderModel.scale, // he is drawn at HiderModel.scale
     );
     expectVec(backMiddle, point);
   });
@@ -69,7 +70,8 @@ void main() {
     expectVec(head(pose), vm.Vector3(0, 0, -1)); // head away from the camera
     // Back on the floor.
     final back = pose.transformed3(
-      vm.Vector3(-HiderModel.backDepth, HiderModel.halfHeight, 0),
+      vm.Vector3(-HiderModel.backDepth, HiderModel.halfHeight, 0) *
+          HiderModel.scale, // he is drawn at HiderModel.scale
     );
     expect(back.y.abs(), lessThan(1e-6));
   });
